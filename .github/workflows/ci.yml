@@ -1,4 +1,4 @@
-# Lint, type-check and test the package.
+# Lint, type-check and test the package and the tools.
 
 name: CI
 
@@ -41,6 +41,20 @@ jobs:
           python -m pip install pdm
           pdm use -f python
           pdm install --check -G dev
+
+      - name: Cache the Blood compiler
+        uses: actions/cache@v4
+        with:
+          path: |
+            .blood/dist
+            .blood/version
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bin/get-blood.sh') }}
+
+      - name: Install Blood and lldb
+        run: |
+          bin/get-blood.sh
+          sudo apt-get update
+          sudo apt-get install --yes lldb
 
       - name: Lint and type-check
         run: pdm run lint

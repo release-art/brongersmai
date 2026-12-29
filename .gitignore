@@ -268,3 +268,6 @@ $RECYCLE.BIN/
 
 # Agents' git worktrees (Claude Code), each a full checkout
 .claude/worktrees/
+
+# The pinned Blood compiler and its cache (bin/get-blood.sh)
+/.blood/

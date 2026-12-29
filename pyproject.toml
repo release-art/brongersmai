@@ -94,16 +94,18 @@ line-ending = "lf"
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]  # re-exports
+"tools/blood-cov/blood_cov.py" = ["T201"]  # a command-line script reports by printing
 
 [tool.ruff.lint.isort]
 order-by-type = true
 combine-as-imports = true
 force-wrap-aliases = true
-known-first-party = ["brongersmai"]
+known-first-party = ["blood_cov", "brongersmai"]
 forced-separate = ["tests"]
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "tools"]
+extraPaths = ["tools/blood-cov"]
 pythonVersion = "3.11"
 venvPath = "."
 venv = ".venv"
@@ -128,11 +130,13 @@ addopts = """\
 """
 filterwarnings = ["error"]  # a warning fails the test run; see AGENTS.md
 python_files = ["test_*.py"]
-testpaths = ["tests"]
+testpaths = ["tests", "tools"]
+pythonpath = ["tools/blood-cov"]
 
 [tool.coverage.run]
 branch = true
-source = ["src"]
+source = ["src", "tools"]
+omit = ["*/tests/*"]
 
 [tool.coverage.report]
 precision = 3

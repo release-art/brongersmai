@@ -146,6 +146,52 @@ layer Text.Live: Text { fn count(s: str, min_len: i64) -> i64 fails { TooLong } 
   licence and third-party notices (Phase 4).
 - **Blood pinned to one exact version,** upgraded deliberately.
 
+### Quality gates
+
+The rules are in [AGENTS.md](AGENTS.md). How each language meets them, from Phase 1:
+
+| | Warnings as errors | Lines | Branches |
+|---|---|---|---|
+| Python | pytest, pyright strict, ruff | `coverage` | `coverage` |
+| C shim | `-Wall -Wextra -Werror`, in tests and CI only | `llvm-cov` | `llvm-cov`; failed allocations need fault injection |
+| Blood | `blood lint`, plus our style checker | Our coverage tool | Exception, see below |
+
+- **CI caches the compiler.** The download is 137 MiB on Linux x86-64: pinned by version and SHA-256, and
+  cached under both.
+
+Agreed coverage exceptions:
+
+- **Branches in Blood code** (29 Dec 2026), until Blood has coverage support. An `if` without an `else` that
+  is never false looks fully covered, so review checks that both outcomes of each condition are tested.
+
+### Tools for Blood
+
+Blood has no coverage tool and no formatter, and `blood lint` doesn't check the casing of names. We write these
+in `tools/`, usable on any Blood project and shaped so that Blood could absorb them.
+
+**[`tools/blood-cov`](tools/blood-cov/README.md): line coverage. Built.** `blood build --symbols` writes source line
+tables, so lldb with one breakpoint per line can tell which lines run. Works on programs and on the spike extension
+inside Python, on macOS. Linux is first tested by CI.
+- **Open: code that runs in the compiler.** A derive runs while Blood builds, so no binary holds it and the tool
+  reports it as missed. The bridge's own derive is such code. Phase 1 has to find a way to run it in a test, or ask
+  for an exception.
+
+**`tools/blood-style`: formatter and naming checks,** in the spirit of ruff. Written in Blood.
+- *Format:* one layout and no options. Lines up to 120, 4 spaces, one item per line with a trailing comma once
+  a list splits, and nothing aligned to its neighbours, so a change touches only its own lines.
+- *Names:* only rules in Blood's own [style guide](https://github.com/anomalyco/blood/blob/dev/docs/style.md):
+  casing of types, functions, fields and constants, file and test names, no `get_` prefix, no repeated
+  namespace. Rules `blood lint` already has stay there.
+- *Safety:* it refuses to write a file unless the tokens and comments are the same before and after
+  (trailing commas aside), and formatting twice changes nothing.
+- It uses the compiler's own parser. In 500 of Blood's source files, that parser's tokens plus whitespace and
+  comments accounted for every byte.
+- The parser is refused as a dependency outside Blood's repository, so the tool builds inside a checkout of
+  Blood pinned to our version. Only our developers and CI need that, not users of the bridge.
+
+**Getting them absorbed.** Blood takes issues but no outside pull requests, so we would offer them in an issue.
+Blood is MIT, so `tools/` is too; the bridge stays Apache-2.0.
+
 ## Parity with PyO3
 
 **Direct** = same capability. **Different** = same outcome, other shape. **Gap** = not matched.
@@ -184,7 +230,13 @@ Sizes are rough guesses.
 
 **0. Spike. Done.** Results above.
 
-**1. Functions (about 1,500 lines).** Modules, signatures, scalars, strings, errors, traps, GIL release.
+**Tools (coverage done; about 400 lines for naming, 2,000 for the formatter).** Before Phase 1, so the first
+Blood code is written under the gates.
+*Done when* CI runs all three on a sample package, and the formatter passes its safety check on Blood's own
+source.
+
+**1. Functions (about 1,500 lines).** The C gates, then modules, signatures, scalars, strings,
+errors, traps, GIL release.
 *Done when* the word-count example installs with `pip install .` and passes under a debug Python build.
 
 **2. Python objects (about 1,000 lines).** Containers, conversion traits, calling Python.
@@ -207,6 +259,7 @@ when something needs it.
 | Unsound compiler: its ownership checker "still accepts some unsafe programs" | Likely at some point | Keep raw pointers in C; run tests with sanitizers |
 | A trap leaks the heap memory its call owned | Confirmed | 100,000 traps holding 8 kB each leaked about 780 MiB. Treat traps as bugs, not control flow; use `fails` for expected errors |
 | Upstream won't take patches (outside pull requests are closed) | Certain | The design needs none; file issues for blockers 1, 3, 4 and the trap leak |
-| Upstream builds its own bridge | Possible | Ask in an issue before Phase 1 |
+| A Blood release changes the parser our style tool uses | Likely | Same exact pin; the tool uses few parser calls |
+| Upstream builds its own bridge or formatter | Possible | Ask in an issue before Phase 1 |
 
 Blood itself says not to use it in production. The same applies to anything built on this bridge.

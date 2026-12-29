@@ -1,0 +1,231 @@
+"""Line coverage for Blood code, measured with lldb.
+
+A binary built with `blood build --dev --symbols` says which source line each instruction comes from. This sets a
+one-shot breakpoint on every line that has code, runs a command, and reports the breakpoints that are left: the lines
+that never ran.
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+
+class BloodCovError(Exception):
+    """Coverage could not be measured."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FileCoverage:
+    """The lines of one source file that hold code, and those of them that never ran."""
+
+    lines: frozenset[int]
+    missed: frozenset[int]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Run:
+    """A measured command: its exit status, what it printed, and the coverage of each source file."""
+
+    status: int
+    output: str
+    files: dict[Path, FileCoverage]
+
+
+# Tests and manifests, by the names Blood's style guide gives them: not code under test.
+_NOT_MEASURED = re.compile(r"(_tests?|_spec|^tests|^package|^workspace)\.blood$")
+
+_COMMENT_OR_TEXT = re.compile(
+    r"""
+    //[^\n]*
+    | \br(?P<hashes>\#*)".*?"(?P=hashes)  # a raw string
+    | "(?:\\.|[^"\\])*"
+    | '(?:\\.[^'\n]*|[^'\\\n])'  # a byte
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+_FUNCTION = re.compile(r"\bfn\s+[\w.][^\n(]*\(")
+_BRACKET = re.compile(r"[(){}\[\]]")
+_CLOSING = {"(": ")", "[": "]", "{": "}"}
+# From the end of a signature's part to its next brace. The signature goes on over a line break only before a clause.
+_TO_BRACE = re.compile(r"(?:[^\n{=]|\n(?=\s*(?:needs|fails|from|->|\{)))*\{")
+
+_LINE_ENTRY = re.compile(r"^0x[0-9a-f]+: (.+\.blood):(\d+)(?::\d+)?$", re.MULTILINE)
+_LEFTOVER = re.compile(r"^(\d+): file = ", re.MULTILINE)
+_EXITED = re.compile(r"^Process \d+ exited with status = (-?\d+)", re.MULTILINE)
+_LAUNCH, _STATUS = "(lldb) process launch\n", "(lldb) process status\n"
+
+
+def _bracket_end(text: str, start: int) -> int:
+    """The position after the bracket that closes the one at `start`."""
+    expected: list[str] = []
+    for bracket in _BRACKET.finditer(text, start):
+        if bracket[0] in _CLOSING:
+            expected.append(_CLOSING[bracket[0]])
+        elif bracket[0] != expected.pop():
+            break
+        if not expected:
+            return bracket.end()
+    raise BloodCovError(f"line {text.count(chr(10), 0, start) + 1}: can't find the end of this bracket")
+
+
+def _nothing_to_run(source: str) -> set[int]:
+    """The lines that are blank, a comment or only closing brackets, where any code is the compiler's clean-up."""
+    return {n for n, line in enumerate(source.splitlines(), 1) if not line.split("//")[0].strip(" \t)]},;")}
+
+
+def function_lines(source: str) -> list[range]:
+    """The lines of every function that has a body.
+
+    The compiler drops a function that nothing calls, so the binary alone doesn't show that it was missed.
+    """
+    # ponytail: a scanner, not a parser; quotes nested in a string's `${...}` around a lone bracket fool it. Use the
+    # compiler's own parser once tools/blood-style builds against it.
+    text = _COMMENT_OR_TEXT.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), source)
+    found: list[range] = []
+    for function in _FUNCTION.finditer(text):
+        at = _bracket_end(text, function.end() - 1)
+        while to_brace := _TO_BRACE.match(text, at):
+            at = _bracket_end(text, to_brace.end() - 1)
+            if not to_brace[0][:-1].rstrip().endswith(("needs", "fails", "from")):
+                found.append(range(text.count("\n", 0, function.start()) + 1, text.count("\n", 0, at) + 2))
+                break
+    return found
+
+
+def _lldb(commands: Sequence[str], command: Sequence[str]) -> str:
+    """Run lldb's commands on a program and return all that both printed."""
+    with tempfile.NamedTemporaryFile("w", suffix=".lldb") as script:
+        script.write("\n".join(commands) + "\n")
+        script.flush()
+        try:
+            done = subprocess.run(
+                ["lldb", "--no-lldbinit", "--batch", "--source", script.name, "--", *command],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        except FileNotFoundError as error:
+            raise BloodCovError("lldb is not installed; it comes with Xcode, or with LLVM on Linux") from error
+    return done.stdout
+
+
+def _quoted(value: Path) -> str:
+    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def lines_with_code(binary: Path, source: Path) -> dict[Path, frozenset[int]]:
+    """The lines of each Blood file under `source` that hold code, by the binary's debug information."""
+    sources = [path for path in sorted(source.resolve().rglob("*.blood")) if not _NOT_MEASURED.search(path.name)]
+    # One command for all: lldb warns about a name it has no lines for, but fails, and stops, if it knows none of them.
+    names = " ".join(sorted({_quoted(Path(path.name)) for path in sources}))
+    table = _lldb([f"target modules dump line-table {names}"], [str(binary)])
+    compiled: dict[Path, set[int]] = {}
+    for path, line in _LINE_ENTRY.findall(table):
+        compiled.setdefault(Path(path).resolve(), set()).add(int(line))
+    if compiled.keys().isdisjoint(sources):
+        raise BloodCovError(
+            f"{binary} has no line information for {source}: build it from there with `blood build --dev --symbols`"
+        )
+    found: dict[Path, frozenset[int]] = {}
+    for path in sources:
+        text = path.read_text(encoding="utf-8")
+        lines = compiled.get(path, set())
+        dropped = [body for body in function_lines(text) if lines.isdisjoint(body)]
+        if counted := lines.union(*dropped) - _nothing_to_run(text):
+            found[path] = frozenset(counted)
+    return found
+
+
+def measure(binary: Path, source: Path, command: Sequence[str]) -> Run:
+    """Run `command`, which loads or is `binary`, and record which lines of the Blood files under `source` ran."""
+    files = lines_with_code(binary, source)
+    places = [(path, line) for path, lines in files.items() for line in sorted(lines)]
+    printed = _lldb(
+        [
+            "settings set target.process.stop-on-exec false",  # some Pythons start another program first
+            *(f"breakpoint set --one-shot true --auto-continue true -f {_quoted(p)} -l {n}" for p, n in places),
+            "process launch",
+            "process status",
+            "breakpoint list --brief",
+        ],
+        command,
+    )
+    output, _, after = printed.partition(_LAUNCH)[2].rpartition(_STATUS)
+    exited = _EXITED.search(after)
+    if exited is None:
+        raise BloodCovError(f"the command crashed or never started:\n{printed.partition(_LAUNCH)[2] or printed}")
+    left = {places[int(number) - 1] for number in _LEFTOVER.findall(after)}
+    return Run(
+        status=int(exited[1]),
+        output=output,
+        files={
+            path: FileCoverage(lines=lines, missed=frozenset(line for line in lines if (path, line) in left))
+            for path, lines in files.items()
+        },
+    )
+
+
+def _ranges(lines: frozenset[int]) -> str:
+    """Line numbers as coverage.py writes them: `3-5, 9`."""
+    runs: list[list[int]] = []
+    for line in sorted(lines):
+        if runs and line == runs[-1][-1] + 1:
+            runs[-1].append(line)
+        else:
+            runs.append([line])
+    return ", ".join(f"{run[0]}-{run[-1]}" if len(run) > 1 else str(run[0]) for run in runs)
+
+
+def _percent(files: Sequence[FileCoverage]) -> float:
+    lines = sum(len(file.lines) for file in files)
+    return 100 * (lines - sum(len(file.missed) for file in files)) / lines
+
+
+def report(files: dict[Path, FileCoverage], source: Path) -> str:
+    """A table of the files, laid out like coverage.py's."""
+    names = {path: str(path.relative_to(source.resolve())) for path in files}
+    width = max(len(name) for name in [*names.values(), "TOTAL"])
+    rows = [f"{'Name':<{width}}  Lines   Miss     Cover   Missing"]
+    for path, file in files.items():
+        row = f"{names[path]:<{width}}  {len(file.lines):5}  {len(file.missed):5}  {_percent([file]):7.3f}%"
+        rows.append(f"{row}   {_ranges(file.missed)}".rstrip())
+    everything = list(files.values())
+    lines, missed = sum(len(file.lines) for file in everything), sum(len(file.missed) for file in everything)
+    rows.append(f"{'TOTAL':<{width}}  {lines:5}  {missed:5}  {_percent(everything):7.3f}%")
+    return "\n".join(rows)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the command line. Returns the command's own status if it failed, 2 if coverage is too low, or 0."""
+    parser = argparse.ArgumentParser(prog="blood_cov.py", description="Line coverage for Blood code.")
+    parser.add_argument("--binary", type=Path, required=True, help="the program or library built with --symbols")
+    parser.add_argument("--source", type=Path, required=True, help="the folder of Blood files to measure")
+    parser.add_argument("--fail-under", type=float, default=0, metavar="PERCENT", help="exit with 2 below this")
+    parser.add_argument("command", nargs="+", help="what to run, after `--`")
+    options = parser.parse_args(argv)
+    try:
+        run = measure(options.binary, options.source, options.command)
+    except BloodCovError as error:
+        print(f"blood_cov: {error}", file=sys.stderr)
+        return 1
+    print(run.output)
+    print(report(run.files, options.source))
+    if run.status:
+        print(f"blood_cov: the command failed with status {run.status}", file=sys.stderr)
+        return run.status
+    if (percent := _percent(list(run.files.values()))) < options.fail_under:
+        print(f"blood_cov: {percent:.3f}% is under {options.fail_under:g}%", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

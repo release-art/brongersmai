@@ -6,6 +6,8 @@ Guidance for AI agents working in this repository.
 
 Python bindings for the Blood language, aiming at feature parity with PyO3. [PLAN.md](PLAN.md) holds the design, the decisions and the phases: read it before proposing anything, and update it in the same change when a decision changes.
 
+`tools/` holds tools for Blood that any project can use, under MIT so that Blood can absorb them; the rest is Apache-2.0.
+
 The project is to be open source: nothing private (other repositories, local paths, client names) goes into code, docs or commit messages.
 
 ## Working rules
@@ -26,8 +28,10 @@ All coding runs with **ponytail at full**, enabled in `.claude/settings.json`. D
   pdm run test   # pytest in parallel; 100% line and branch coverage
   ```
 
-  `pdm run autoformat` fixes formatting.
+  The tests need the pinned Blood compiler, which `bin/get-blood.sh` puts in `.blood/`, and lldb. `pdm run autoformat` fixes formatting.
 - No warnings. Deprecations and other warnings are fixed, not tolerated: pytest turns every warning into an error, and pyright reports deprecated APIs as errors. A warning from a dependency we can't fix gets a targeted filter for that message only, with a comment saying why and when to remove it.
+- The same holds for the C shim and the Blood sources: C compiles with `-Wall -Wextra -Werror` in our tests and CI, and `blood lint` fails on warnings. Blood names and layout follow [Blood's style guide](https://github.com/anomalyco/blood/blob/dev/docs/style.md). `-Werror` stays out of the flags users build with, or a newer compiler's new warning would break their install.
+- 100% coverage applies to Python, C and Blood, wherever reasonably possible. **Any exception is the maintainer's decision: ask first, with an estimate of the effort to reach 100% and the trade-offs.** Agreed exceptions are listed in [PLAN.md](PLAN.md#quality-gates).
 - Don't weaken the gates to make them pass: no `# noqa`, `# type: ignore`, `# pragma: no cover` or loosened config without a justified, commented reason.
 - If coverage reports an impossible miss (an import line, say), delete `__pycache__`: Python can reuse a stale `.pyc` after a same-second rewrite.
 - Every `enum.Enum` (and `IntEnum`, `StrEnum`) carries `@enum.unique`.
