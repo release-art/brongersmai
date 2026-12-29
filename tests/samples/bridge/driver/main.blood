@@ -190,4 +190,5 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     convert("struct of keys", .Struct { linear: false, fields: fields.clone() }, [set("keys")])?
     convert("enum", .Enum { linear: false, variants: odd() }, [])?
     convert("neither", .Other, [])?
+    classes()?
 }

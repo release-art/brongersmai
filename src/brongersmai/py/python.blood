@@ -39,10 +39,12 @@ pub extern service Python {
     fn call(object: u64, arguments: u64, keywords: u64) -> u64 = "bpy_call"
     /// Get an iterator's next item. Returns 2 at the end.
     fn next(iterator: u64, mut item: u64) -> u32 = "bpy_next"
-    /// Hold an object until `kept` is called with `last` as 1. Returns its number, or 0.
-    fn keep(object: u64) -> u64 = "bpy_keep"
+    /// Hold an object until `kept` is called with `last` as 1, or with `briefly` as 1 until the call returns, unless an
+    /// instance holds it then. Returns its number, or 0.
+    fn keep(object: u64, briefly: u32) -> u64 = "bpy_keep"
     fn kept(number: u64, last: u32) -> u64 = "bpy_kept"
-    /// Refuse a value for its type (0), its range (1), its value (2), or the type of something in it (3).
+    /// Refuse a value for its type (0), its range (1), its value (2), or the type of something in it (3), or as it
+    /// is in use (4).
     fn refuse(object: u64, why: u32, text: [u8]) = "bpy_refuse"
     /// Fail with the operation's error number `index`.
     fn raise(index: u64, text: [u8]) = "bpy_raise"
@@ -51,6 +53,25 @@ pub extern service Python {
     fn caught() -> u64 = "bpy_caught"
     /// Forget the exception of the last failure, and return 1, unless it should end the call.
     fn forget() -> u32 = "bpy_forget"
+    /// The table of a class, by the full name of its Blood type.
+    fn table(class: [u8]) -> u64 = "bpy_table"
+    /// The table that an operation on a table is for.
+    fn current_table() -> u64 = "bpy_current_table"
+    /// Where an instance's value is. Returns 1, or 2 if the object isn't an instance.
+    fn value(object: u64, class: [u8], mut table: u64, mut key: u64) -> u32 = "bpy_value"
+    /// Make an instance without a value, of the subclass for this variant if the class is an enum.
+    fn instance(class: [u8], variant: u64) -> u64 = "bpy_instance"
+    fn constant(class: [u8], variant: u64) -> u64 = "bpy_constant"
+    /// Give an instance its value. If this fails, the value is dropped.
+    fn give(object: u64, class: [u8], key: u64) -> u32 = "bpy_give"
+    /// The same, with a value in a box.
+    fn adopt(object: u64, class: [u8], boxed: u64) -> u32 = "bpy_adopt"
+    /// Drop a value in a box, if it is still there.
+    fn discard(class: [u8], boxed: u64) = "bpy_discard"
+    /// Make an instance hold exactly these of the kept objects.
+    fn hold(object: u64, class: [u8], numbers: [u64]) -> u32 = "bpy_hold"
+    /// Fail with the end of an iteration, or of an asynchronous one.
+    fn stop(asynchronous: u32) = "bpy_stop"
     /// Release the GIL until `attach`.
     fn detach() = "bpy_detach"
     fn attach() = "bpy_attach"

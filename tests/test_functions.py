@@ -1,17 +1,19 @@
 """What Python sees of a Blood extension's functions. `test_shim.py` runs all of this again under each C gate."""
 
+import ast
 import importlib
 import importlib.util
 import inspect
 import os
 import pickle
+import re
 import subprocess
 import sys
 import textwrap
 import threading
 import time
 from collections.abc import Callable
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from types import ModuleType
 
@@ -436,15 +438,25 @@ def fresh(extensions: Path, name: str) -> ModuleType:
 def test_an_import_that_runs_out_of_memory_raises_memory_error(
     extensions: Path, sink: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Python code can crash Python itself when memory runs out, so read the defaults without any.
-    defaults = {"'it\\'s, (c)'": "it's, (c)", "None": None, "0": 0}
-    monkeypatch.setattr("ast.literal_eval", defaults.__getitem__)
+    # Python code can crash Python itself when memory runs out, so read the defaults once before.
+    monkeypatch.setattr("ast.literal_eval", cache(ast.literal_eval))
     execute: Callable[[ModuleType], object] = importlib.import_module("_imp").exec_dynamic
-    attempts = 3_000
+    execute(fresh(extensions, "kitchen_sink"))
+
+    def fill(module: ModuleType) -> None:
+        try:
+            execute(module)
+        except AttributeError as error:
+            # Newer Pythons say this when memory runs out in `type.attribute = 1`, also in Python code.
+            assert re.fullmatch(r"type object '\w+' has no attribute '\w+'", str(error))
+        except RuntimeError as error:
+            raise (error.__cause__ or error) from None  # Python 3.11 wraps what fails in a property's `__set_name__`
+
+    attempts = 9_000
     failures = 0
     for allocation in range(attempts):
         module = fresh(extensions, "kitchen_sink")
-        failures += fails_without_memory(partial(execute, module), allocation)
+        failures += fails_without_memory(partial(fill, module), allocation)
     assert 200 < failures < attempts
     assert sink.echo_i64(1) == 1
 

@@ -49,7 +49,7 @@ pub fn Object.set_at<K: IntoPy, V: IntoPy>(o: Object, move key: K, move v: V) ne
     succeed(Python.set_at(o.handle, found.handle, Object.of(move v)?.handle))?
 }
 
-/// What a Python function can be called with: a tuple, such as `()`, `(1,)` or `(1, "two")`.
+/// What a Python function can be called with: a `Vec`, or a tuple such as `()`, `(1,)` or `(1, "two")`.
 pub trait Arguments {}
 
 impl Arguments for () {}
@@ -65,6 +65,8 @@ impl<A, B, C, D> Arguments for (A, B, C, D) {}
 impl<A, B, C, D, E> Arguments for (A, B, C, D, E) {}
 
 impl<A, B, C, D, E, F> Arguments for (A, B, C, D, E, F) {}
+
+impl<T> Arguments for Vec<T> {}
 
 /// `o(*args)`
 pub fn Object.call<A: IntoPy + Arguments>(o: Object, move args: A) -> Object needs { Python } fails { Raised } {
@@ -87,7 +89,11 @@ pub fn Object.method<A: IntoPy + Arguments>(o: Object, name: str, move args: A) 
 }
 
 priv fn tuple_of<A: IntoPy>(move args: A) -> u64 needs { Python } fails { Raised } {
-    match IntoPy.into_val<A>(move args) { .None => store(.Tuple([]))?, v => store(v)? }
+    match IntoPy.into_val<A>(move args) {
+        .None => store(.Tuple([]))?
+        .List(items) => store(.Tuple(items))?
+        v => store(v)?
+    }
 }
 
 /// `import name`, such as `py.import_module("os.path")`, which is `os.path` itself.
@@ -152,12 +158,26 @@ pub fn caught() -> Option<Object> needs { Python } {
     if handle == 0 { .None } else { .Some(Object { handle }) }
 }
 
-/// An object that outlives the call from Python, until it is released. Nothing releases it for you.
+/// An object that outlives the call from Python, until it is released.
+///
+/// One in the value of a [[Class]] is released with the instance, or when it isn't in the value any more. One that is a
+/// parameter is released when the call returns, unless it is in such a value then. Nothing releases any other for you.
 @derive(Copy)
 pub struct Kept { priv number: u64 }
 
 pub fn Object.keep(o: Object) -> Kept needs { Python } fails { Raised } {
-    Kept { number: checked(Python.keep(o.handle))? }
+    Kept { number: checked(Python.keep(o.handle, 0))? }
+}
+
+impl FromPy for Kept {
+    fn from_val(move v: Val) -> Kept fails { Mismatch } {
+        match v { .Kept(kept) => kept, _ => fail Mismatch.Type("an object") }
+    }
+    fn want() -> Want { .Kept }
+}
+
+impl IntoPy for Kept {
+    fn into_val(move v: Kept) -> Val { .Kept(v) }
 }
 
 /// The object, for use in this call.

@@ -1,0 +1,325 @@
+/// Blood structs and enums as Python classes.
+///
+/// The values are in a table for each class, and an instance has a value's key. A method takes the value out of the
+/// table while it runs, so a second use at the same time fails instead of seeing half a change.
+namespace py
+
+/// Settings for `@py.Class(..)`.
+pub struct Class.Attrs {
+    /// On a type, a variant or a field: its name in Python.
+    pub name: str = ""
+    /// On a type: the class that it derives from, which is one of the module's, or a built-in one.
+    pub base: str = "object"
+    /// On a type: instances can have any attribute, like those of most Python classes.
+    pub dict: bool = false
+    /// On a type: instances can have weak references.
+    pub weakref: bool = false
+    /// On a struct's field: it is an attribute.
+    pub get: bool = false
+    /// On a struct's field: it is an attribute that can be set.
+    pub set: bool = false
+    /// On a variant's field: its default in the constructor, as Python source.
+    pub default: str = ""
+    /// On a variant's field: the constructor doesn't take it by keyword, nor the fields before it.
+    pub positional_only: bool = false
+    /// On a variant's field: the constructor takes it only by keyword, and the fields after it.
+    pub keyword_only: bool = false
+}
+
+/// A type whose values Python sees as instances of a class.
+///
+/// Its methods are in a `service` with `@derive(py.Methods)`. A parameter of this type gets a copy of the value, and a
+/// result becomes a new instance. Use [[Of]] for the instance itself.
+///
+/// An enum's variants are attributes of its class. If any of them has fields, each is a subclass.
+@deriver(
+    derive_class,
+    attrs: Class.Attrs,
+    outputs: [
+        "default",
+        "impl Holds for {T}",
+        "impl FromPy for {T}",
+        "impl IntoPy for {T}",
+        "fn {T}.Py.dispatch",
+        "fn {T}.Py.spec",
+    ],
+    uses: [
+        Python,
+        Raised,
+        Val,
+        Want,
+        Kept,
+        Place,
+        FromPy,
+        IntoPy,
+        Holds,
+        py.internal.arg,
+        py.internal.ret,
+        py.internal.this,
+        py.internal.borrow,
+        py.internal.give_back,
+        py.internal.settle,
+        py.internal.fill,
+        py.internal.table,
+        py.internal.held,
+        py.internal.join,
+        py.internal.copied,
+        py.internal.instance,
+        py.internal.fresh,
+        py.internal.constant,
+        py.internal.class_spec,
+    ],
+)
+pub trait Class {
+    /// The full name of the type.
+    fn path() -> str
+    /// Its name in Python.
+    fn name() -> str
+}
+
+/// A type that can hold Python objects. An instance shows those in its value to Python's garbage collector.
+pub trait Holds {
+    fn kept(v: Self) -> Vec<Kept>
+}
+
+impl Holds for Kept {
+    fn kept(v: Kept) -> Vec<Kept> { [v] }
+}
+
+impl<T: Holds> Holds for Option<T> {
+    fn kept(v: Option<T>) -> Vec<Kept> { match v { .Some(x) => T.kept(x), .None => [] } }
+}
+
+impl<T: Holds> Holds for Vec<T> {
+    fn kept(v: Vec<T>) -> Vec<Kept> { py.internal.join([T.kept(x) for x in v]) }
+}
+
+impl<K, V: Holds> Holds for Map<K, V> {
+    fn kept(v: Map<K, V>) -> Vec<Kept> { py.internal.join([V.kept(x) for x in v.values_view()]) }
+}
+
+impl<T: Holds> Holds for Box<T> {
+    fn kept(v: Box<T>) -> Vec<Kept> { T.kept(v.view()) }
+}
+
+pub fn py.internal.held<T: Holds>(v: T) -> Vec<Kept> { T.kept(v) }
+
+pub fn py.internal.join(parts: Vec<Vec<Kept>>) -> Vec<Kept> {
+    let all: Vec<Kept> = []
+    for part in parts { all.append_copy(part) }
+    all
+}
+
+/// The first operation that a class has beside those in its `service`. The generated glue has this number too.
+priv const FIRST: u64 = 0x1000_0000
+
+/// Operations on a class's table, as `shim.c` numbers them.
+priv const DISCARD: u64 = 0xffff_fffc
+priv const ADOPT: u64 = 0xffff_fffd
+priv const DROP: u64 = 0xffff_fffe
+priv const MAKE_TABLE: u64 = 0xffff_ffff
+
+/// Where an instance's value is: in which table, and by which key.
+@derive(Copy)
+pub struct Place { priv table: u64, priv key: u64 }
+
+/// Swap an instance's value with `cell`. In a table, `None` is a value that a method is using.
+priv fn swap<T: std.Portable + std.Storable>(at: Place, mut cell: Option<T>) {
+    std.hot.with_box_mut<std.SlotMap<Option<T>>, ()>(at.table) { mut values =>
+        if std.SlotMap.Key.from_raw<Option<T>>(at.key) is .Some(key) {
+            values.update(key) { mut slot => std.mem.swap(mut slot, mut cell) } ?? ()
+        }
+    }
+}
+
+priv fn insert<T: std.Portable + std.Storable>(table: u64, move v: T) -> u64 {
+    let cell: Option<T> = .Some(move v)
+    std.hot.with_box_mut<std.SlotMap<Option<T>>, u64>(table) { mut values =>
+        values.insert(std.mem.replace(mut cell, .None)).raw()
+    }
+}
+
+priv fn remove<T: std.Portable + std.Storable>(table: u64, raw: u64) -> Option<Option<T>> {
+    std.hot.with_box_mut<std.SlotMap<Option<T>>, Option<Option<T>>>(table) { mut values =>
+        match std.SlotMap.Key.from_raw<Option<T>>(raw) { .Some(key) => values.remove(key), .None => .None }
+    }
+}
+
+/// Find an instance's value, or return `None` for any other object.
+priv fn find(object: u64, path: str) -> Option<Place> needs { Python } fails { Raised } {
+    let table: u64 = 0
+    let key: u64 = 0
+    match Python.value(object, std.bytes.of_str(path), mut table, mut key) {
+        0 => fail Raised {}
+        1 => .Some(Place { table, key })
+        _ => .None
+    }
+}
+
+/// Make an instance hold the objects in its value.
+priv fn hold(object: u64, path: str, kept: Vec<Kept>) needs { Python } fails { Raised } {
+    let numbers: Vec<u64> = [k.number for k in kept]
+    succeed(Python.hold(object, std.bytes.of_str(path), numbers))?
+}
+
+/// A value on its way to Python, where it becomes an instance.
+pub struct Fresh {
+    /// The full name of its type.
+    pub path: str,
+    pub variant: u64,
+    pub kept: Vec<Kept>,
+    /// It is in a box of its own, as this type can't have a type parameter. 0 if there are too many boxes.
+    pub boxed: u64,
+}
+
+pub fn py.internal.fresh<T: Class + Holds + std.Portable + std.Storable>(variant: u64, move v: T) -> Val {
+    let kept = Holds.kept<T>(v)
+    let boxed = match std.hot.try_box_new_shared(move v) { .Ok(raw) => raw, .Err(_) => 0 }
+    .New(Fresh { path: Class.path<T>(), variant, kept, boxed })
+}
+
+/// An instance for the value of a variant without fields. There is one of each.
+pub fn py.internal.constant<T: Class>(variant: u64) -> Val { .Constant(T.path(), variant) }
+
+/// Make the instance.
+priv fn store_fresh(fresh: Fresh) -> u64 needs { Python } fails { Raised } {
+    if fresh.boxed == 0 { fail error("OverflowError", "too many instances at once: return `py.Of` instead") }
+    let path = std.bytes.of_str(fresh.path)
+    let object = checked(Python.instance(path, fresh.variant))?
+    succeed(Python.adopt(object, path, fresh.boxed))?
+    hold(object, fresh.path, fresh.kept)?
+    object
+}
+
+/// Drop the values that didn't become instances.
+priv fn discard(v: Val) needs { Python } {
+    match v {
+        .New(fresh) => Python.discard(std.bytes.of_str(fresh.path), fresh.boxed)
+        .List(items) | .Tuple(items) | .Set(items) => for item in items { discard(item) }
+        .Dict(pairs) => for pair in pairs {
+            discard(pair.0)
+            discard(pair.1)
+        }
+        _ => ()
+    }
+}
+
+pub fn py.internal.instance<T: Class>() -> Want { .Instance(T.path()) }
+
+/// A copy of an instance's value.
+pub fn py.internal.copied<T: Class + Clone + std.Portable + std.Storable>(v: Val) -> T fails { Mismatch } {
+    let at = match v { .Instance(_, at) => at, _ => fail Mismatch.Type(Class.name<T>()) }
+    let copy: Option<T> = std.hot.with_box<std.SlotMap<Option<T>>, Option<T>>(at.table) { values =>
+        let key = std.SlotMap.Key.from_raw<Option<T>>(at.key) ?? return .None
+        match values.get_view(key) { .Some(slot) => clone(slot), .None => .None }
+    }
+    match move copy { .Some(x) => x, .None => fail Mismatch.Borrowed }
+}
+
+priv fn clone<T: Clone>(v: T) -> T { v.clone() }
+
+/// The instance of a class, rather than a copy of its value.
+@derive(Copy)
+pub struct Of<T> { priv handle: u64 }
+
+impl<T: Class> FromPy for Of<T> {
+    fn from_val(move v: Val) -> Of<T> fails { Mismatch } {
+        match v { .Instance(object, _) => Of<T> { handle: object.handle }, _ => fail Mismatch.Type(T.name()) }
+    }
+    fn want() -> Want { .Instance(T.path()) }
+}
+
+impl<T> IntoPy for Of<T> {
+    fn into_val(move v: Of<T>) -> Val { .Object(Object { handle: v.handle }) }
+}
+
+/// Make an instance.
+pub fn Of.new<T: Class + IntoPy>(move v: T) -> Of<T> needs { Python } fails { Raised } {
+    Of<T> { handle: Object.of(move v)?.handle }
+}
+
+/// The instance as any other object.
+pub fn Of.object<T>(o: Of<T>) -> Object { Object { handle: o.handle } }
+
+/// A copy of the instance's value.
+pub fn Of.value<T: Class + FromPy>(o: Of<T>) -> T needs { Python } fails { Raised } { convert(o.handle)? }
+
+/// Use or change the instance's value. Until `body` returns, any other use of it raises "already borrowed".
+pub fn Of.update<T: Class + Holds + std.Portable + std.Storable, R>(o: Of<T>, body: |mut T| -> R fails E) -> R
+    needs { Python }
+    fails { Raised, E } {
+    let at = py.internal.this<T>(o.handle)?
+    let v: T = py.internal.borrow(at)?
+    defer py.internal.settle(o.handle, at, move v)
+    body(mut v)?
+}
+
+/// Find the value of a method's own instance.
+pub fn py.internal.this<T: Class>(object: u64) -> Place needs { Python } fails { Raised } {
+    match find(object, T.path())? { .Some(at) => at, .None => refuse(object, 0, T.name())? }
+}
+
+/// Take a value out while a method uses it.
+pub fn py.internal.borrow<T: std.Portable + std.Storable>(at: Place) -> T needs { Python } fails { Raised } {
+    let cell: Option<T> = .None
+    swap(at, mut cell)
+    match move cell { .Some(v) => v, .None => fail error("RuntimeError", "already borrowed") }
+}
+
+pub fn py.internal.give_back<T: std.Portable + std.Storable>(at: Place, move v: T) {
+    let cell: Option<T> = .Some(move v)
+    swap(at, mut cell)
+}
+
+/// Put back a value that may have changed, and make the instance hold the objects that it has now.
+pub fn py.internal.settle<T: Class + Holds + std.Portable + std.Storable>(object: u64, at: Place, move v: T)
+    needs { Python } {
+    let numbers: Vec<u64> = [k.number for k in Holds.kept<T>(v)]
+    py.internal.give_back(at, move v)
+    // If this fails, the instance holds the same objects as before. Using another one then raises a `ReferenceError`.
+    let _ = Python.hold(object, std.bytes.of_str(Class.path<T>()), numbers)
+}
+
+/// Give the instance that a constructor makes its value.
+pub fn py.internal.fill<T: Class + Holds + std.Portable + std.Storable>(object: u64, move v: T)
+    needs { Python }
+    fails { Raised } {
+    let path = Class.path<T>()
+    let table = checked(Python.table(std.bytes.of_str(path)))?
+    let kept = Holds.kept<T>(v)
+    succeed(Python.give(object, std.bytes.of_str(path), insert(table, move v)))?
+    hold(object, path, kept)?
+}
+
+/// The result of `__next__`, or of `__anext__`.
+pub fn py.internal.next<T: IntoPy>(move v: Option<T>, asynchronous: bool) -> u64 needs { Python } {
+    match move v {
+        .Some(x) => py.internal.ret(move x)
+        .None => {
+            Python.stop(if asynchronous { 1 } else { 0 })
+            0
+        }
+    }
+}
+
+/// The spec of a class. The methods come after its fields, so that they can replace them, and before the variants, which
+/// are classes too.
+pub fn py.internal.class_spec(class: str, methods: str, variants: str) -> str { "$class$methods$variants" }
+
+/// Run an operation on the class's table, with a key or the number of a box.
+pub fn py.internal.table<T: std.Portable + std.Storable>(operation: u64, word: u64) -> u64 needs { Python } {
+    match operation {
+        MAKE_TABLE => std.hot.box_new_shared(std.SlotMap.new<Option<T>>())
+        ADOPT => insert(Python.current_table(), std.hot.box_into_inner<T>(word))
+        DROP => {
+            // Dropped here rather than in the table, which is in use until `remove` returns.
+            let _ = remove<T>(Python.current_table(), word)
+            0
+        }
+        _ => {
+            // Most of these boxes are gone, as their values became instances before one failed.
+            let _ = std.hot.try_box_into_inner<T>(word)
+            0
+        }
+    }
+}

@@ -1,8 +1,10 @@
 /// A Blood service as a Python module.
 namespace py
 
-/// Settings for `@py.Module(..)`.
+/// Settings for `@py.Module(..)` and `@py.Methods(..)`.
 pub struct Module.Attrs {
+    /// On an operation: its name in Python.
+    pub name: str = ""
     /// On a parameter: its default, as Python source.
     pub default: str = ""
     /// On a parameter: it can't be passed by keyword. The parameters before it can't either.
@@ -28,12 +30,59 @@ pub struct Module.Attrs {
 )
 pub trait Module {}
 
+/// Expose a `service` as the methods of a [[Class]].
+///
+/// An operation whose first parameter is `this` is a method. `this` is the value, with `mut` if the method changes it,
+/// or the instance itself, as [[Of]]. If the first parameter is `class`, it is a class method. Any other is a static
+/// method, except for `__new__`: that is the constructor, and returns the value of the new instance. If the class
+/// derives from others of Blood's, it returns a tuple of the values of them all.
+///
+/// Python's special methods work as in a Python class. An operator that gets an argument of the wrong type returns
+/// `NotImplemented`, `__next__` can return an `Option`, and an operator such as `__iadd__` needn't return anything.
+@deriver(
+    derive_methods,
+    attrs: Module.Attrs,
+    outputs: ["fn {T}.Py.dispatch", "fn {T}.Py.spec"],
+    uses: [
+        Python,
+        Raised,
+        Place,
+        py.internal.arg,
+        py.internal.ret,
+        py.internal.raise,
+        py.internal.this,
+        py.internal.borrow,
+        py.internal.give_back,
+        py.internal.settle,
+        py.internal.fill,
+        py.internal.next,
+    ],
+)
+pub trait Methods {}
+
 /// On an operation: run it with the GIL released. It must not use Python.
 pub trait Detach {}
 
+/// On a method `x`: it gets the attribute `x`.
+pub trait Getter {}
+
+/// On a method `set_x`: it sets the attribute `x`.
+pub trait Setter {}
+
+/// On a method `delete_x`: it deletes the attribute `x`.
+pub trait Deleter {}
+
+/// On a static method without parameters: its result is an attribute of the class. It runs once, at the import.
+pub trait Constant {}
+
 @budget(max_steps: 5000000)
 pub fn derive_module(s: std.meta.Schema) -> std.meta.DerivePlan {
-    try { module_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+    try { service_plan(s, false)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+@budget(max_steps: 5000000)
+pub fn derive_methods(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { service_plan(s, true)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
 }
 
 /// Add strings to the spec, each ending in a zero byte.
@@ -54,8 +103,10 @@ priv struct Signature {
     spec: str,
 }
 
-priv fn signature(params: Vec<std.meta.ParamSig>) -> Signature fails { std.meta.Refused } {
-    let positional: u64 = 0
+priv fn signature(kind: str, params: Vec<std.meta.ParamSig>) -> Signature fails { std.meta.Refused } {
+    // The instance or the class can't be passed by keyword.
+    let bound: u64 = if kind == "def" || kind == "new" || kind == "constant" { 0 } else { 1 }
+    let positional = bound
     for i in 0..params.len() {
         if std.meta.attr_bool(params[i].attrs, "positional_only")? { positional = i + 1 }
     }
@@ -65,7 +116,11 @@ priv fn signature(params: Vec<std.meta.ParamSig>) -> Signature fails { std.meta.
     let optional = false
     for i in 0..params.len() {
         let p = params[i]
-        if p.convention is .Inout { fail refusal(p.name, "a Python function can't change its argument: remove `mut`") }
+        if i == 0 && kind == "new" && p.name == "class" { continue }
+        let name = if i < bound && kind != "classmethod" { "self" } else { p.name.clone() }
+        if p.convention is .Inout && i >= bound {
+            fail refusal(p.name, "a Python function can't change its argument: remove `mut`")
+        }
         let default = std.meta.attr_str(p.attrs, "default", "")?
         let args = std.meta.attr_bool(p.attrs, "args")?
         if args || std.meta.attr_bool(p.attrs, "kwargs")? {
@@ -75,9 +130,9 @@ priv fn signature(params: Vec<std.meta.ParamSig>) -> Signature fails { std.meta.
             if args && keyword { fail refusal(p.name, "`args` must come before the parameters passed by keyword") }
             if !args && i + 1 < params.len() { fail refusal(p.name, "`kwargs` must be the last parameter") }
             if args { keyword = true }
-            let name = if args { "*${p.name}" } else { "**${p.name}" }
-            words.push(name.clone())
-            put(mut spec, [name, ""])
+            let starred = if args { "*$name" } else { "**$name" }
+            words.push(starred.clone())
+            put(mut spec, [starred, ""])
             continue
         }
         if !keyword && std.meta.attr_bool(p.attrs, "keyword_only")? {
@@ -88,12 +143,12 @@ priv fn signature(params: Vec<std.meta.ParamSig>) -> Signature fails { std.meta.
         }
         if default.is_empty() {
             if optional && !keyword { fail refusal(p.name, "it needs a `default`, as a parameter before it has one") }
-            words.push(p.name.clone())
+            words.push(name.clone())
         } else {
             optional = true
-            words.push("${p.name}=$default")
+            words.push("$name=$default")
         }
-        put(mut spec, [p.name.clone(), default])
+        put(mut spec, [name, default])
         if i + 1 == positional {
             words.push("/")
             put(mut spec, ["/"])
@@ -163,28 +218,102 @@ priv fn values(mut b: std.meta.Builder, fields: Vec<std.meta.Field>) -> Vec<std.
     [std.meta.FieldInit { name: f.name.clone(), value: std.meta.local(mut b, "py_e_${f.name}") } for f in fields]
 }
 
+/// What an operation becomes, as `shim.c` names it.
+priv fn kind_of(s: std.meta.Schema, op: std.meta.OpSig) -> str fails { std.meta.Refused } {
+    let first = if op.sig.params.is_empty() { "" } else { op.sig.params[0].name.clone() }
+    let kind = match op.sig.name {
+        "__new__" => "new"
+        _ if marked(s, op, "py.Constant") => "constant"
+        _ if marked(s, op, "py.Getter") => "getter"
+        _ if marked(s, op, "py.Setter") => "setter"
+        _ if marked(s, op, "py.Deleter") => "deleter"
+        name if first == "this" => if is_operator(name) { "operator" } else { "method" }
+        _ if first == "class" => "classmethod"
+        _ => "def"
+    }
+    if (kind == "getter" || kind == "setter" || kind == "deleter") && first != "this" {
+        fail refusal(op.sig.name, "the first parameter must be `this`")
+    }
+    if kind == "constant" && first != "" { fail refusal(op.sig.name, "a `py.Constant` can't have parameters") }
+    kind.clone()
+}
+
+priv fn marked(s: std.meta.Schema, op: std.meta.OpSig, path: str) -> bool {
+    for a in op.attrs { if std.meta.def_info(s, a.by).path == path { break true } } else { false }
+}
+
+/// The operators that Python also tries the other way round, as `__radd__`, and in place, as `__iadd__`.
+priv const ARITHMETIC: str = " add sub mul matmul truediv floordiv mod divmod pow lshift rshift and or xor "
+
+priv const COMPARISONS: str = " __eq__ __ne__ __lt__ __le__ __gt__ __ge__ "
+
+priv fn is_arithmetic(name: str, prefix: str) -> bool {
+    name.starts_with("__$prefix")
+        && name.ends_with("__")
+        && name.len() > 4 + prefix.len()
+        && ARITHMETIC.contains(" ${name[2 + prefix.len()..name.len() - 2]} ")
+}
+
+/// Whether Python tries something else if this returns `NotImplemented`.
+priv fn is_operator(name: str) -> bool {
+    is_arithmetic(name, "") || is_arithmetic(name, "r") || is_arithmetic(name, "i") || COMPARISONS.contains(" $name ")
+}
+
+/// An operation's name in Python.
+priv fn operation_name(s: std.meta.Schema, op: std.meta.OpSig, kind: str) -> str fails { std.meta.Refused } {
+    for a in op.attrs {
+        if a.by.id == s.trait_def.id { return std.meta.attr_str(a.args, "name", op.sig.name)? }
+    }
+    let name = op.sig.name
+    let prefix = if kind == "setter" { "set_" } else if kind == "deleter" { "delete_" } else { "" }
+    if !name.starts_with(prefix) {
+        fail refusal(name, "its name must start with `$prefix`, or say `@py.Methods(name: ..)`")
+    }
+    name[prefix.len()..name.len()].clone()
+}
+
+/// Whether a method gets the value of its instance: `this` is the type of the class, and not an [[Of]].
+priv fn takes_value(s: std.meta.Schema, op: std.meta.OpSig, kind: str) -> bool fails { std.meta.Refused } {
+    if kind == "def" || kind == "new" || kind == "constant" || kind == "classmethod" { return false }
+    let this = op.sig.params[0]
+    let std.meta.TyNode.Named { def, .. } = std.meta.ty_node(s, this.ty) else {
+        fail refusal(op.sig.name, "`this` must be of the type of the class, or a `py.Of` of it")
+    }
+    let info = std.meta.def_info(s, def)
+    if info.path == "py.Of" || info.generic_path == "py.Of" { return false }
+    if this.convention is .Inout && info.shape is .Enum { .. } {
+        fail refusal(op.sig.name, "a method can't change an enum: return a new value instead")
+    }
+    true
+}
+
 /// The code that runs one operation: convert the arguments, call it, convert the result.
 priv fn operation(
     mut b: std.meta.Builder,
     s: std.meta.Schema,
     op: std.meta.OpSig,
+    kind: str,
     mut errors: Vec<std.meta.Def>,
 ) -> std.meta.Expr fails { std.meta.Refused } {
     let arg = std.meta.declared_use(s, "py.internal.arg")?
-    let ret = std.meta.declared_use(s, "py.internal.ret")?
-    let python = std.meta.declared_use(s, "py.Python")?
     let raised = std.meta.declared_use(s, "py.Raised")?
     let target = s.target
+    let first = std.meta.param(mut b, 1)
     let steps: Vec<std.meta.Step> = []
     let arguments: Vec<std.meta.CallArg> = []
+    let takes = takes_value(s, op, kind)?
+    if takes { steps.push(find_value(mut b, s, op.sig.params[0].ty)?) }
+    let count = given(op, kind)
     for i in 0..op.sig.params.len() {
         let p = op.sig.params[i]
-        let first = std.meta.param(mut b, 1)
-        let index = std.meta.u64_lit(mut b, i)
-        let value: std.meta.Expr = quote { $arg::<$(p.ty)>($first + $index)? }
         let name = std.meta.numbered("py_a_", i)
-        steps.push(.Let { name: name.clone(), ty: p.ty, value })
         arguments.push(std.meta.CallArg { convention: p.convention, value: std.meta.local(mut b, name) })
+        if i == 0 && takes { continue }
+        // The class that a constructor gets comes after the new instance.
+        let place = if count == op.sig.params.len() { i } else if i == 0 { count + 1 } else { i - 1 }
+        let index = std.meta.u64_lit(mut b, place)
+        let value: std.meta.Expr = quote { $arg::<$(p.ty)>($first + $index)? }
+        steps.push(.Let { name, ty: p.ty, value })
     }
     let op_name = op.sig.name.clone()
     let called: std.meta.Expr = if op.sig.fails.is_empty() {
@@ -192,30 +321,126 @@ priv fn operation(
     } else {
         quote { $target.$op_name(..$arguments)? }
     }
-    let detached = for a in op.attrs { if std.meta.def_info(s, a.by).path == "py.Detach" { break true } } else { false }
-    if detached {
+    if marked(s, op, "py.Detach") {
+        let python = std.meta.declared_use(s, "py.Python")?
         let detach: std.meta.Expr = quote { $python.detach() }
         let attach: std.meta.Expr = quote { $python.attach() }
         let deferred = std.meta.push_expr(mut b, .Defer { action: attach, body: called })
         called = std.meta.block_tail(mut b, [detach], deferred)
     }
-    let result: std.meta.Expr = quote { $ret::<$(op.sig.return_type)>($called) }
+    let result = result_of(mut b, s, op, kind, called)?
+    if takes {
+        let this = op.sig.params[0]
+        let taken = take_value(mut b, s, this.ty)?
+        steps.push(taken)
+        result = then_put_back(mut b, s, this.ty, this.convention is .Inout, result)?
+    }
     let body = std.meta.seq(mut b, steps, result)
     let arms = catch_arms(mut b, s, op.sig.fails, mut errors)?
     let is_raised = for f in op.sig.fails { if f.id == raised.id { break true } } else { false }
-    if is_raised || !op.sig.params.is_empty() {
-        let pattern = std.meta.push_pat(mut b, .Struct { ty: raised, fields: [] })
-        let zero = std.meta.u64_lit(mut b, 0)
-        arms.push(std.meta.arm(mut b, pattern, zero))
+    if is_raised || kind == "new" || !op.sig.params.is_empty() {
+        arms.push(raised_arm(mut b, raised))
     }
     if arms.is_empty() { return body }
     std.meta.push_expr(mut b, .Try { body, arms, pass_on: false })
 }
 
-priv fn module_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+/// How many arguments Python gives an operation. A constructor's `class` isn't one of them.
+priv fn given(op: std.meta.OpSig, kind: str) -> u64 {
+    let count = op.sig.params.len()
+    if kind == "new" && count > 0 && op.sig.params[0].name == "class" { count - 1 } else { count }
+}
+
+/// `py.Raised {} => 0`
+priv fn raised_arm(mut b: std.meta.Builder, raised: std.meta.Def) -> std.meta.MatchArm {
+    let pattern = std.meta.push_pat(mut b, .Struct { ty: raised, fields: [] })
+    let zero = std.meta.u64_lit(mut b, 0)
+    std.meta.arm(mut b, pattern, zero)
+}
+
+/// `let py_at = py.internal.this<T>(arguments)?`
+priv fn find_value(mut b: std.meta.Builder, s: std.meta.Schema, ty: std.meta.Ty) -> std.meta.Step
+    fails { std.meta.Refused } {
+    let this = std.meta.declared_use(s, "py.internal.this")?
+    let place = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "py.Place")?, args: [] })
+    let first = std.meta.param(mut b, 1)
+    .Let { name: "py_at", ty: place, value: quote { $this::<$ty>($first)? } }
+}
+
+/// `let py_a_0 = py.internal.borrow<T>(py_at)?`
+priv fn take_value(mut b: std.meta.Builder, s: std.meta.Schema, ty: std.meta.Ty) -> std.meta.Step
+    fails { std.meta.Refused } {
+    let borrow = std.meta.declared_use(s, "py.internal.borrow")?
+    let at = std.meta.local(mut b, "py_at")
+    .Let { name: "py_a_0", ty, value: quote { $borrow::<$ty>($at)? } }
+}
+
+/// Run `body`, and put the value back.
+priv fn then_put_back(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    ty: std.meta.Ty,
+    changed: bool,
+    body: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let at = std.meta.local(mut b, "py_at")
+    let v = std.meta.local(mut b, "py_a_0")
+    let action: std.meta.Expr = if changed {
+        let settle = std.meta.declared_use(s, "py.internal.settle")?
+        let first = std.meta.param(mut b, 1)
+        quote { $settle::<$ty>($first, $at, move $v) }
+    } else {
+        let give_back = std.meta.declared_use(s, "py.internal.give_back")?
+        quote { $give_back::<$ty>($at, move $v) }
+    }
+    std.meta.push_expr(mut b, .Defer { action, body })
+}
+
+/// Turn an operation's result into what the dispatch function returns.
+priv fn result_of(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    op: std.meta.OpSig,
+    kind: str,
+    called: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let ty = op.sig.return_type
+    let node = std.meta.ty_node(s, ty)
+    let first = std.meta.param(mut b, 1)
+    if kind == "new" {
+        // The shim puts the new instance after the arguments.
+        let index = std.meta.u64_lit(mut b, given(op, kind))
+        let instance: std.meta.Expr = quote { $first + $index }
+        let fill = std.meta.declared_use(s, "py.internal.fill")?
+        let parts: Vec<std.meta.Ty> = match node { .Tuple { items } => items.clone(), _ => [ty] }
+        let names = [std.meta.numbered("py_v_", i) for i in 0..parts.len()]
+        let fills: Vec<std.meta.Expr> = []
+        for i in 0..parts.len() {
+            let v = std.meta.local(mut b, names[i])
+            fills.push(quote { $fill::<$(parts[i])>($instance, move $v)? })
+        }
+        let filled = std.meta.block_tail(mut b, fills, instance)
+        if names.len() == 1 { return std.meta.let_expr(mut b, names[0], ty, called, filled) }
+        return std.meta.tuple_bind(mut b, names, called, filled)
+    }
+    let name = op.sig.name
+    if (name == "__next__" || name == "__anext__") && std.meta.instance_item(s, ty, "std.Option") is .Some(item) {
+        let next = std.meta.declared_use(s, "py.internal.next")?
+        let asynchronous = std.meta.bool_lit(mut b, name == "__anext__")
+        return quote { $next::<$item>($called, $asynchronous) }
+    }
+    // The instance is what `a += b` leaves in `a`.
+    if kind == "operator" && is_arithmetic(name, "i") && node is .Unit {
+        return std.meta.block_tail(mut b, [called], first)
+    }
+    let ret = std.meta.declared_use(s, "py.internal.ret")?
+    quote { $ret::<$ty>($called) }
+}
+
+priv fn service_plan(s: std.meta.Schema, methods: bool) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let std.meta.DefInfo { name, shape, .. } = std.meta.def_info(s, s.target)
     let std.meta.DefShape.Service { ops, doc, .. } = shape else {
-        fail refusal("", "`@derive(py.Module)` needs a `service`")
+        fail refusal("", "`@derive(py.${if methods { "Methods" } else { "Module" }})` needs a `service`")
     }
     let b = std.meta.builder(s)
     let functions = ""
@@ -223,19 +448,17 @@ priv fn module_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let arms: Vec<std.meta.MatchArm> = []
     for k in 0..ops.len() {
         let op = ops[k]
-        let Signature { text, spec } = signature(op.sig.params)?
-        put(mut functions, ["def", op.sig.name.clone(), "${op.sig.name}($text)\n--\n\n${op.doc.trim()}"])
+        let kind = if methods { kind_of(s, op)? } else { "def" }
+        let shown = operation_name(s, op, kind)?
+        let Signature { text, spec } = signature(kind, op.sig.params)?
+        put(mut functions, [kind.clone(), "$k", shown.clone(), "$shown($text)\n--\n\n${op.doc.trim()}"])
         functions.push(spec)
-        let pattern = std.meta.push_pat(mut b, .U64 { value: k })
-        let body = operation(mut b, s, op, mut errors)?
-        arms.push(std.meta.arm(mut b, pattern, body))
+        let body = operation(mut b, s, op, kind, mut errors)?
+        arms.push(numbered_arm(mut b, k, body))
     }
-    let wild = std.meta.wild_pat(mut b)
     let zero = std.meta.u64_lit(mut b, 0)
-    arms.push(std.meta.arm(mut b, wild, zero))
-
     let spec = ""
-    put(mut spec, [doc.trim()])
+    if !methods { put(mut spec, [doc.trim()]) }
     for i in 0..errors.len() {
         let error = std.meta.def_info(s, errors[i])
         for j in 0..i {
@@ -244,30 +467,59 @@ priv fn module_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
             }
         }
         let base = std.meta.attr_str(std.meta.def_attrs(s, errors[i]), "base", "Exception")?
-        put(mut spec, ["error", error.name.clone(), base, error.doc.trim()])
+        put(mut spec, ["error", error.path.clone(), error.name.clone(), base, error.doc.trim()])
     }
     spec.push(functions)
+    let target_t = std.meta.push_ty(mut b, .Named { def: s.target, args: [] })
+    let spec_e = std.meta.str_lit(mut b, spec)
+    let items = entry_points(mut b, s, name, [target_t], arms, zero, spec_e, [])?
+    std.meta.items(b, items)
+}
 
+priv fn numbered_arm(mut b: std.meta.Builder, number: u64, body: std.meta.Expr) -> std.meta.MatchArm {
+    let pattern = std.meta.push_pat(mut b, .U64 { value: number })
+    std.meta.arm(mut b, pattern, body)
+}
+
+/// `{T}.Py.dispatch`, with an arm for each operation, and `{T}.Py.spec`.
+priv fn entry_points(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    name: str,
+    move needs: Vec<std.meta.Ty>,
+    move arms: Vec<std.meta.MatchArm>,
+    otherwise: std.meta.Expr,
+    spec: std.meta.Expr,
+    spec_params: Vec<std.meta.ParamSig>,
+) -> Vec<std.meta.Item> fails { std.meta.Refused } {
+    let wild = std.meta.wild_pat(mut b)
+    arms.push(std.meta.arm(mut b, wild, otherwise))
     let u64_t = std.meta.push_ty(mut b, .Scalar { kind: .U64 })
     let str_t = std.meta.push_ty(mut b, .Str)
-    let target_t = std.meta.push_ty(mut b, .Named { def: s.target, args: [] })
     let python_t = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "py.Python")?, args: [] })
+    needs.push(python_t)
     let operation_e = std.meta.param(mut b, 0)
     let dispatch = std.meta.match_expr(mut b, operation_e, arms)
-    let spec_e = std.meta.str_lit(mut b, spec)
-    let items: Vec<std.meta.Item> = [
+    [
         .Fn {
             name: "$name.Py.dispatch",
-            params: [
-                std.meta.ParamSig { name: "operation", ty: u64_t, convention: .Read, attrs: [], refined: .None },
-                std.meta.ParamSig { name: "arguments", ty: u64_t, convention: .Read, attrs: [], refined: .None },
-            ],
+            params: [parameter("operation", u64_t), parameter("arguments", u64_t)],
             return_type: u64_t,
-            needs: [target_t, python_t],
+            needs,
             overflow: .Default,
             body: dispatch,
         },
-        .Fn { name: "$name.Py.spec", params: [], return_type: str_t, needs: [], overflow: .Default, body: spec_e },
+        .Fn {
+            name: "$name.Py.spec",
+            params: spec_params.clone(),
+            return_type: str_t,
+            needs: [],
+            overflow: .Default,
+            body: spec,
+        },
     ]
-    std.meta.items(b, items)
+}
+
+priv fn parameter(name: str, ty: std.meta.Ty) -> std.meta.ParamSig {
+    std.meta.ParamSig { name: name.clone(), ty, convention: .Read, attrs: [], refined: .None }
 }

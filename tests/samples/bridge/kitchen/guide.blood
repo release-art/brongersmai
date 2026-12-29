@@ -1,0 +1,309 @@
+/// The examples of PyO3's guide for classes that `classes.blood` has no equivalent of.
+namespace kitchen
+
+/// A 32-bit number that wraps round.
+@derive(Copy, py.Class)
+pub struct Wrapping { pub value: i32 }
+
+@derive(Copy, Show)
+@py.Methods(base: "ZeroDivisionError")
+pub struct DividedByZero {}
+
+@derive(Copy, Show)
+@py.Methods(base: "ValueError")
+pub struct NegativeShift {}
+
+@derive(py.Methods)
+pub service WrappingMethods {
+    fn __new__(value: py.Object) -> Wrapping fails { py.Raised }
+    fn __repr__(this: py.Of<Wrapping>) -> str fails { py.Raised }
+    fn __str__(this: Wrapping) -> str
+    fn __hash__(this: Wrapping) -> i32
+    fn __eq__(this: Wrapping, other: Wrapping) -> bool
+    fn __lt__(this: Wrapping, other: Wrapping) -> bool
+    fn __le__(this: Wrapping, other: Wrapping) -> bool
+    fn __bool__(this: Wrapping) -> bool
+    fn __add__(this: Wrapping, other: Wrapping) -> Wrapping
+    fn __sub__(this: Wrapping, other: Wrapping) -> Wrapping
+    fn __mul__(this: Wrapping, other: Wrapping) -> Wrapping
+    fn __truediv__(this: Wrapping, other: Wrapping) -> Wrapping fails { DividedByZero }
+    fn __floordiv__(this: Wrapping, other: Wrapping) -> Wrapping fails { DividedByZero }
+    fn __lshift__(this: Wrapping, other: Wrapping) -> Wrapping fails { NegativeShift }
+    fn __rshift__(this: Wrapping, other: Wrapping) -> Wrapping fails { NegativeShift }
+    fn __xor__(this: Wrapping, other: Wrapping) -> Wrapping
+    fn __or__(this: Wrapping, other: Wrapping) -> Wrapping
+    fn __and__(this: Wrapping, other: Wrapping) -> Wrapping
+    fn __pow__(this: Wrapping, power: u32, @py.Methods(default: "None") modulo: Option<i32>) -> i64
+    fn __neg__(this: Wrapping) -> Wrapping
+    fn __pos__(this: Wrapping) -> Wrapping
+    fn __abs__(this: Wrapping) -> Wrapping
+    fn __invert__(this: Wrapping) -> Wrapping
+    fn __int__(this: Wrapping) -> i32
+    fn __float__(this: Wrapping) -> f64
+    fn __complex__(this: Wrapping) -> py.Object fails { py.Raised }
+}
+
+priv fn wrapped(value: i64) -> Wrapping { Wrapping { value: value.to_i32() } }
+
+priv fn divided(a: Wrapping, b: Wrapping) -> Wrapping fails { DividedByZero } {
+    if b.value == 0 { fail DividedByZero {} }
+    wrapped(a.value.to_i64() / b.value.to_i64())
+}
+
+/// How far to shift: only the lowest five bits count.
+priv fn distance(by: Wrapping) -> i32 fails { NegativeShift } {
+    if by.value < 0 { fail NegativeShift {} }
+    by.value % 32
+}
+
+pub layer WrappingMethods.Live: WrappingMethods needs { py.Python } {
+    fn __new__(value: py.Object) -> Wrapping fails { py.Raised } {
+        wrapped(value.method("__and__", (0xffff_ffffi64,))?.to<i64>()?)
+    }
+    /// The name of the class is that of a subclass, if there is one.
+    fn __repr__(this: py.Of<Wrapping>) -> str fails { py.Raised } {
+        let name: str = this.object().attribute("__class__")?.attribute("__qualname__")?.to()?
+        "$name(${this.value()?.value})"
+    }
+    fn __str__(this: Wrapping) -> str { "${this.value}" }
+    fn __hash__(this: Wrapping) -> i32 { this.value }
+    fn __eq__(this: Wrapping, other: Wrapping) -> bool { this.value == other.value }
+    fn __lt__(this: Wrapping, other: Wrapping) -> bool { this.value < other.value }
+    fn __le__(this: Wrapping, other: Wrapping) -> bool { this.value <= other.value }
+    fn __bool__(this: Wrapping) -> bool { this.value != 0 }
+    fn __add__(this: Wrapping, other: Wrapping) -> Wrapping { wrapped(this.value.to_i64() + other.value.to_i64()) }
+    fn __sub__(this: Wrapping, other: Wrapping) -> Wrapping { wrapped(this.value.to_i64() - other.value.to_i64()) }
+    fn __mul__(this: Wrapping, other: Wrapping) -> Wrapping { wrapped(this.value.to_i64() * other.value.to_i64()) }
+    fn __truediv__(this: Wrapping, other: Wrapping) -> Wrapping fails { DividedByZero } { divided(this, other)? }
+    fn __floordiv__(this: Wrapping, other: Wrapping) -> Wrapping fails { DividedByZero } { divided(this, other)? }
+    fn __lshift__(this: Wrapping, other: Wrapping) -> Wrapping fails { NegativeShift } {
+        wrapped(this.value.to_i64() << distance(other)?.to_i64())
+    }
+    fn __rshift__(this: Wrapping, other: Wrapping) -> Wrapping fails { NegativeShift } {
+        Wrapping { value: this.value >> distance(other)? }
+    }
+    fn __xor__(this: Wrapping, other: Wrapping) -> Wrapping { Wrapping { value: this.value ^ other.value } }
+    fn __or__(this: Wrapping, other: Wrapping) -> Wrapping { Wrapping { value: this.value | other.value } }
+    fn __and__(this: Wrapping, other: Wrapping) -> Wrapping { Wrapping { value: this.value & other.value } }
+    fn __pow__(this: Wrapping, power: u32, modulo: Option<i32>) -> i64 {
+        let result: i64 = 1
+        for _ in 0..power { result = result * this.value.to_i64() }
+        match modulo { .Some(by) => result % by.to_i64(), .None => result }
+    }
+    fn __neg__(this: Wrapping) -> Wrapping { wrapped(-this.value.to_i64()) }
+    fn __pos__(this: Wrapping) -> Wrapping { this }
+    fn __abs__(this: Wrapping) -> Wrapping { wrapped(this.value.to_i64().abs()) }
+    fn __invert__(this: Wrapping) -> Wrapping { Wrapping { value: this.value ^ -1 } }
+    fn __int__(this: Wrapping) -> i32 { this.value }
+    fn __float__(this: Wrapping) -> f64 { this.value.to_f64() }
+    fn __complex__(this: Wrapping) -> py.Object fails { py.Raised } { py.builtin("complex")?.call((this.value, 0i64))? }
+}
+
+/// The first of three classes that derive from each other.
+@derive(Copy, py.Class)
+pub struct Base { @py.Class(get: true) pub first: u64 }
+
+@derive(py.Methods)
+pub service BaseMethods {
+    fn __new__() -> Base
+    fn method1(this: Base) -> u64
+}
+
+pub layer BaseMethods.Live: BaseMethods {
+    fn __new__() -> Base { Base { first: 10 } }
+    fn method1(this: Base) -> u64 { this.first }
+}
+
+@derive(Copy, py.Class)
+@py.Class(base: "Base")
+pub struct Sub { pub second: u64 }
+
+@derive(py.Methods)
+pub service SubMethods {
+    fn __new__() -> (Sub, Base)
+    fn method2(this: py.Of<Sub>) -> u64 fails { py.Raised }
+}
+
+pub layer SubMethods.Live: SubMethods needs { py.Python } {
+    fn __new__() -> (Sub, Base) { (Sub { second: 15 }, Base { first: 10 }) }
+    fn method2(this: py.Of<Sub>) -> u64 fails { py.Raised } {
+        let base: Base = this.object().to()?
+        base.first * this.value()?.second
+    }
+}
+
+@derive(Copy, py.Class)
+@py.Class(base: "Sub")
+pub struct SubSub { pub third: u64 }
+
+@derive(py.Methods)
+pub service SubSubMethods {
+    fn __new__() -> (SubSub, Sub, Base)
+    fn method4(this: py.Of<SubSub>) -> u64 fails { py.Raised }
+    fn values(this: py.Of<SubSub>) -> (u64, u64, u64) fails { py.Raised }
+    fn double_values(this: py.Of<SubSub>) fails { py.Raised }
+}
+
+pub layer SubSubMethods.Live: SubSubMethods needs { py.Python } {
+    fn __new__() -> (SubSub, Sub, Base) { (SubSub { third: 20 }, Sub { second: 15 }, Base { first: 10 }) }
+    fn method4(this: py.Of<SubSub>) -> u64 fails { py.Raised } {
+        let product: u64 = this.object().method("method2", ())?.to()?
+        product * this.value()?.third
+    }
+    fn values(this: py.Of<SubSub>) -> (u64, u64, u64) fails { py.Raised } {
+        let base: Base = this.object().to()?
+        let sub: Sub = this.object().to()?
+        (base.first, sub.second, this.value()?.third)
+    }
+    fn double_values(this: py.Of<SubSub>) fails { py.Raised } {
+        let base: py.Of<Base> = this.object().to()?
+        let sub: py.Of<Sub> = this.object().to()?
+        base.update { mut v => v.first = v.first * 2 }?
+        sub.update { mut v => v.second = v.second * 2 }?
+        this.update { mut v => v.third = v.third * 2 }?
+    }
+}
+
+/// A dict with an initialiser of its own.
+@derive(Copy, py.Class)
+@py.Class(base: "dict")
+pub struct Prefilled {}
+
+@derive(py.Methods)
+pub service PrefilledMethods {
+    fn __new__(
+        @py.Methods(args: true) args: Vec<py.Object>,
+        @py.Methods(kwargs: true) kwargs: Map<str, py.Object>,
+    ) -> Prefilled
+    fn __init__(
+        this: py.Of<Prefilled>,
+        @py.Methods(args: true) args: Vec<py.Object>,
+        @py.Methods(kwargs: true) move kwargs: Map<str, py.Object>,
+    ) fails { py.Raised }
+}
+
+pub layer PrefilledMethods.Live: PrefilledMethods needs { py.Python } {
+    fn __new__(args: Vec<py.Object>, kwargs: Map<str, py.Object>) -> Prefilled {
+        let _ = args.len() + kwargs.len()
+        Prefilled {}
+    }
+    fn __init__(this: py.Of<Prefilled>, args: Vec<py.Object>, move kwargs: Map<str, py.Object>) fails { py.Raised } {
+        let init = py.builtin("dict")?.attribute("__init__")?
+        let all: Vec<py.Object> = [this.object()]
+        all.append_copy(args)
+        let _ = init.call_with(all, move kwargs)?
+        this.object().set_at("my_key", "always insert this key")?
+    }
+}
+
+/// Reads an attribute of the class that is called, which can be a subclass from Python.
+@derive(Copy, py.Class)
+pub struct Abstract { @py.Class(get: true) pub found: py.Kept }
+
+/// Not hashable, and its attributes are descriptors.
+@derive(py.Methods)
+pub service AbstractMethods {
+    fn __new__(class: py.Object, @py.Methods(default: "'a_class_attr'") name: str) -> Abstract fails { py.Raised }
+    @py.Constant
+    fn __hash__() -> Option<i64>
+    fn __get__(this: Abstract, owner: py.Object, kind: py.Object) -> str fails { py.Raised }
+    fn __set__(this: Abstract, owner: py.Object, value: i64) fails { py.Raised }
+}
+
+pub layer AbstractMethods.Live: AbstractMethods needs { py.Python } {
+    fn __new__(class: py.Object, name: str) -> Abstract fails { py.Raised } {
+        Abstract { found: class.attribute(name)?.keep()? }
+    }
+    fn __hash__() -> Option<i64> { .None }
+    fn __get__(this: Abstract, owner: py.Object, kind: py.Object) -> str fails { py.Raised } {
+        let _ = owner
+        "of ${kind.attribute("__name__")?.text()?}"
+    }
+    fn __set__(this: Abstract, owner: py.Object, value: i64) fails { py.Raised } {
+        owner.set_attribute("seen", value)?
+    }
+}
+
+/// Takes every kind of argument.
+@derive(Copy, py.Class)
+pub struct Described { pub num: i32 }
+
+@derive(py.Methods)
+pub service DescribedMethods {
+    fn __new__(@py.Methods(default: "-1") num: i32) -> Described
+    fn method(
+        mut this: Described,
+        @py.Methods(default: "10") num: i32,
+        @py.Methods(args: true) move py_args: Vec<py.Object>,
+        @py.Methods(default: "'Hello'") name: str,
+        @py.Methods(kwargs: true) move py_kwargs: Map<str, py.Object>,
+    ) -> str fails { py.Raised }
+}
+
+pub layer DescribedMethods.Live: DescribedMethods needs { py.Python } {
+    fn __new__(num: i32) -> Described { Described { num } }
+    fn method(
+        mut this: Described,
+        num: i32,
+        move py_args: Vec<py.Object>,
+        name: str,
+        move py_kwargs: Map<str, py.Object>,
+    ) -> str fails { py.Raised } {
+        let before = this.num
+        this.num = num
+        let args = py.Object.of(move py_args)?.text()?
+        let kwargs = py.Object.of(move py_kwargs)?.text()?
+        "num=$num (was $before), py_args=$args, name=$name, py_kwargs=$kwargs"
+    }
+}
+
+/// An enum with an order and numbers.
+@derive(Copy, py.Class)
+@py.Class(name: "RenamedEnum")
+pub enum Answer { No, Maybe, Yes }
+
+@derive(py.Methods)
+pub service AnswerMethods {
+    fn __int__(this: Answer) -> i64
+    fn __lt__(this: Answer, other: Answer) -> bool
+    fn __le__(this: Answer, other: Answer) -> bool
+    fn __str__(this: Answer) -> str
+}
+
+priv fn number_of(answer: Answer) -> i64 { match answer { .No => 0, .Maybe => 10, .Yes => 42 } }
+
+pub layer AnswerMethods.Live: AnswerMethods {
+    fn __int__(this: Answer) -> i64 { number_of(this) }
+    fn __lt__(this: Answer, other: Answer) -> bool { number_of(this) < number_of(other) }
+    fn __le__(this: Answer, other: Answer) -> bool { number_of(this) <= number_of(other) }
+    fn __str__(this: Answer) -> str { "${number_of(this)}" }
+}
+
+/// An enum whose constructors have defaults.
+@derive(Copy, py.Class)
+pub enum Shaped {
+    Circle { @py.Class(default: "1.0") radius: f64 },
+    Rectangle { @py.Class(keyword_only: true) width: f64, height: f64 },
+    RegularPolygon { @py.Class(positional_only: true) side_count: u32, @py.Class(default: "1.0") radius: f64 },
+}
+
+/// Counts down, and then returns a value as a generator can.
+@derive(Copy, py.Class)
+pub struct Returning { pub left: u64 }
+
+@derive(py.Methods)
+pub service ReturningMethods {
+    fn __new__(left: u64) -> Returning
+    fn __iter__(this: py.Of<Returning>) -> py.Of<Returning>
+    fn __next__(mut this: Returning) -> u64 fails { py.Raised }
+}
+
+pub layer ReturningMethods.Live: ReturningMethods needs { py.Python } {
+    fn __new__(left: u64) -> Returning { Returning { left } }
+    fn __iter__(this: py.Of<Returning>) -> py.Of<Returning> { this }
+    fn __next__(mut this: Returning) -> u64 fails { py.Raised } {
+        if this.left == 0 { fail py.error("StopIteration", "done") }
+        this.left = this.left - 1
+        this.left
+    }
+}

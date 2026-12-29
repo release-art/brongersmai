@@ -27,6 +27,13 @@ pub enum Val {
     Ways(Vec<Val>),
     /// The object itself.
     Object(Object),
+    /// An instance of a [[Class]], and where its value is.
+    Instance(Object, Place),
+    /// A value that becomes an instance of a [[Class]].
+    New(Fresh),
+    /// An enum's variant, by the full name of the enum and its place in it.
+    Constant(str, u64),
+    Kept(Kept),
     /// An object of any other type than wanted.
     Other,
 }
@@ -39,6 +46,10 @@ pub enum Want {
     Value,
     /// The object itself, whatever it is.
     Object,
+    /// The same, for use after the call.
+    Kept,
+    /// An instance of the class for the Blood type of this full name.
+    Instance(str),
     /// `None`, or something else.
     Maybe(fn() -> Want),
     /// What this says, asked only when it is needed.
@@ -65,6 +76,8 @@ pub enum Mismatch {
     Range(str),
     /// Anything else, with a message for the `ValueError`.
     Value(str),
+    /// A method is changing it: a `RuntimeError`.
+    Borrowed,
     /// Something in it is wrong: where, and why.
     Inside(str, Box<Mismatch>),
 }
@@ -213,6 +226,7 @@ impl<T: FromPy> FromPy for Option<T> {
             Mismatch.Type(name) => fail Mismatch.Type("$name or None")
             Mismatch.Range(name) => fail Mismatch.Range(name)
             Mismatch.Value(text) => fail Mismatch.Value(text)
+            Mismatch.Borrowed => fail Mismatch.Borrowed
             Mismatch.Inside(place, why) => fail Mismatch.Inside(place, why)
         }
     }
@@ -324,6 +338,17 @@ priv fn load(object: u64, want: Want, depth: u64, mut found: Found) -> Val needs
         .Object => {
             found.object = true
             .Object(Object { handle: object })
+        }
+        .Kept => {
+            found.object = true
+            .Kept(Kept { number: checked(Python.keep(object, 1))? })
+        }
+        .Instance(path) => match find(object, path)? {
+            .Some(at) => {
+                found.object = true
+                .Instance(Object { handle: object }, at)
+            }
+            .None => .Other
         }
         .Maybe(some) => if Python.is_none(object) == 1 { .None } else { load(object, some(), depth, mut found)? }
         .Later(this) => load(object, this(), depth, mut found)?
@@ -457,6 +482,15 @@ priv fn load_value(object: u64) -> Val needs { Python } fails { Raised } {
 
 /// Make a Python object.
 priv fn store(v: Val) -> u64 needs { Python } fails { Raised } {
+    try { store_part(v)? } catch {
+        Raised {} => {
+            discard(v)
+            fail Raised {}
+        }
+    }
+}
+
+priv fn store_part(v: Val) -> u64 needs { Python } fails { Raised } {
     match v {
         .None | .Fields(_) | .Ways(_) | .Other => checked(Python.none())?
         .Bool(b) => checked(Python.bool(if b { 1 } else { 0 }))?
@@ -465,7 +499,10 @@ priv fn store(v: Val) -> u64 needs { Python } fails { Raised } {
         .Huge(x) | .Float(x) => checked(Python.float(x))?
         .Str(s) => checked(Python.str(std.bytes.of_str(s)))?
         .Bytes(b) => checked(Python.bytes(b.view_of()))?
-        .Object(object) => object.handle
+        .Object(object) | .Instance(object, _) => object.handle
+        .New(fresh) => store_fresh(fresh)?
+        .Constant(path, variant) => checked(Python.constant(std.bytes.of_str(path), variant))?
+        .Kept(kept) => kept.object()?.handle
         .List(items) => store_items(SEQUENCE, items)?
         .Set(items) => store_items(SET, items)?
         .Tuple(items) => {
@@ -477,8 +514,8 @@ priv fn store(v: Val) -> u64 needs { Python } fails { Raised } {
             let dict = checked(Python.container(DICT))?
             for pair in pairs {
                 let first = checked(Python.none())?
-                let key = store(pair.0)?
-                succeed(Python.add(dict, key, store(pair.1)?))?
+                let key = store_part(pair.0)?
+                succeed(Python.add(dict, key, store_part(pair.1)?))?
                 Python.release(first)
             }
             dict
@@ -490,7 +527,7 @@ priv fn store_items(kind: u32, items: Vec<Val>) -> u64 needs { Python } fails { 
     let container = checked(Python.container(kind))?
     for v in items {
         let first = checked(Python.none())?
-        succeed(Python.add(container, store(v)?, 0))?
+        succeed(Python.add(container, store_part(v)?, 0))?
         Python.release(first)
     }
     container
@@ -509,6 +546,7 @@ priv fn convert<T: FromPy>(object: u64) -> T needs { Python } fails { Raised } {
         Mismatch.Type(name) => refuse(object, 0, name)?
         Mismatch.Range(name) => refuse(object, 1, "out of range for $name")?
         Mismatch.Value(text) => refuse(object, 2, text)?
+        Mismatch.Borrowed => refuse(object, 4, "already borrowed")?
         Mismatch.Inside(place, why) => {
             let (code, text) = explain(place, why.view())
             refuse(object, code, text)?
@@ -522,6 +560,7 @@ priv fn explain(place: str, why: Mismatch) -> (u32, str) {
         .Type(name) => (3, "$place: expected $name")
         .Range(name) => (1, "$place: out of range for $name")
         .Value(text) => (2, "$place: $text")
+        .Borrowed => (4, "$place: already borrowed")
         .Inside(deeper, cause) => explain("$place, $deeper", cause.view())
     }
 }
@@ -545,9 +584,7 @@ pub fn py.internal.raise<E: Show>(index: u64, error: E) -> u64 needs { Python } 
     0
 }
 
-/// The spec of a whole extension, for `shim.c`, from the name and the spec of each module.
-pub fn py.internal.spec(modules: Vec<(str, str)>) -> u64 needs { Python } {
-    let out = ""
-    for (name, spec) in modules { out.push("module\0$name\0$spec") }
-    Python.bytes(std.bytes.of_str(out))
+/// The spec of a whole extension, for `shim.c`, from those of its modules and classes.
+pub fn py.internal.spec(parts: Vec<str>) -> u64 needs { Python } {
+    Python.bytes(std.bytes.of_str(std.text.join(parts, "")))
 }

@@ -14,6 +14,7 @@ from setuptools import Distribution, Extension
 from brongersmai import BloodExtension, build_ext
 
 ROOT = Path(__file__).parent.parent
+GUIDE = "Wrapping", "Base", "Sub", "SubSub", "Prefilled", "Abstract", "Described", "Answer", "Returning"
 SAMPLES = Path("tests/samples/bridge")
 WARNINGS = ("-Wall", "-Wextra", "-Werror")
 
@@ -63,6 +64,23 @@ def build_samples(blood: Path, tmp_path_factory: pytest.TempPathFactory) -> Buil
                 str(SAMPLES / "kitchen"),
                 "kitchen.Sink",
                 submodules={"misuse": "kitchen.Misuse", "host": "kitchen.Host", "objects": "kitchen.Objects"},
+                classes={
+                    "kitchen.Counter": "kitchen.CounterMethods",
+                    "kitchen.Number": "kitchen.NumberMethods",
+                    "kitchen.Color": None,
+                    "kitchen.Animal": "kitchen.AnimalMethods",
+                    "kitchen.Dog": "kitchen.DogMethods",
+                    "kitchen.Registry": "kitchen.RegistryMethods",
+                    "kitchen.Numbers": "kitchen.NumbersMethods",
+                    "kitchen.Countdown": "kitchen.CountdownMethods",
+                    "kitchen.Holder": None,
+                    "kitchen.Node": "kitchen.NodeMethods",
+                    "kitchen.Traced": "kitchen.TracedMethods",
+                    "kitchen.Session": "kitchen.SessionMethods",
+                    "kitchen.Figure": "kitchen.FigureMethods",
+                    **{f"kitchen.{name}": f"kitchen.{name}Methods" for name in GUIDE},
+                    "kitchen.Shaped": None,
+                },
             ),
             BloodExtension("nested.twin", str(SAMPLES / "kitchen"), "kitchen.Sink"),
         ]

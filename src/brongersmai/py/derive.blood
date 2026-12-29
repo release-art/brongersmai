@@ -41,7 +41,7 @@ priv fn fits<T: FromPy>(v: Val) -> bool {
         let _ = T.from_val(v.clone())?
         true
     } catch {
-        Mismatch.Type(_) | Mismatch.Range(_) | Mismatch.Value(_) | Mismatch.Inside(_, _) => false
+        Mismatch.Type(_) | Mismatch.Range(_) | Mismatch.Value(_) | Mismatch.Borrowed | Mismatch.Inside(_, _) => false
     }
 }
 

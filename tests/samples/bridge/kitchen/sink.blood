@@ -51,6 +51,7 @@ pub service Sink {
     fn echo_bytes(move v: std.bytes.Bytes) -> std.bytes.Bytes
     fn echo_option(v: Option<i64>) -> Option<i64>
     fn echo_even(v: Option<Even>) -> Option<Even>
+    fn count_of(counter: Option<Counter>) -> i64
 
     /// Describe the arguments.
     ///
@@ -92,6 +93,7 @@ pub layer Sink.Live: Sink {
     fn echo_bytes(move v: std.bytes.Bytes) -> std.bytes.Bytes { v }
     fn echo_option(v: Option<i64>) -> Option<i64> { v }
     fn echo_even(v: Option<Even>) -> Option<Even> { v }
+    fn count_of(counter: Option<Counter>) -> i64 { match counter { .Some(found) => found.count, .None => 0 } }
     fn describe(a: i64, b: i64, c: str, d: bool, e: Option<f64>) -> str {
         let last = match e { .Some(x) => "$x", .None => "none" }
         "$a $b $c $d $last"

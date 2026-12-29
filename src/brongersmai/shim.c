@@ -10,7 +10,9 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+#include <structmember.h>
 
 // Made by the build: one entry point for the whole extension, and Blood's runtime hooks.
 extern uint64_t brongersmai_dispatch(uint64_t operation, uint64_t arguments);
@@ -25,6 +27,22 @@ typedef struct {
     PyObject *fallback;  // NULL when the argument is required
 } Parameter;
 
+// A Blood type whose values Python sees as instances. Python's own `type` makes the class, as it does for a `class`
+// statement, and gives each instance a slot that holds a Value. The state lives in a module object, the holder.
+// ponytail: a class is never freed, as it and its methods refer to each other. That matters only to a program that
+// imports an extension again and again.
+typedef struct {
+    uint64_t unit;       // of its operations
+    uint64_t table;      // where Blood has the values
+    PyObject *type;      // the class
+    PyObject *slot;      // its descriptor of the instances' slot
+    PyObject *variants;  // of an enum: its constants, or a subclass for each if any has fields
+    newfunc allocate;    // the one of the built-in type that it derives from
+    const char *path;    // the full name of its Blood type
+    size_t path_size;
+    PyObject *spec;  // the bytes that hold `path`
+} Class;
+
 // The state of one Python function. It lives in a module object of its own, which is the function's `self`: Python
 // can pickle a built-in function only by name, and it does that when `self` is a module.
 typedef struct {
@@ -36,13 +54,19 @@ typedef struct {
     PyObject *errors;  // the module's exception classes, in the order the derive numbered them
     PyObject *trap;    // the BloodTrap class
     PyObject *spec;    // the bytes that hold every C string here
+    PyObject *classes;  // the holder of each class, by the full name of its Blood type
+    PyObject *holder;   // of the class that it belongs to, or NULL
+    Class *class;
+    bool operator;  // it returns NotImplemented for an argument of the wrong type
 } Function;
 
 typedef struct {
     PyObject *type, *value, *trace;
 } Error;
 
-enum { INLINE_REFERENCES = 16, INDEX_BITS = 24, SPEC_OPERATION = -1 };
+enum { INLINE_REFERENCES = 16, INDEX_BITS = 24, UNIT_BITS = 32, SPEC_OPERATION = -1 };
+// Operations on a class's table, which class.blood has too. They take and return plain numbers.
+enum { MAKE_TABLE = 0xffffffff, DROP = 0xfffffffe, ADOPT = 0xfffffffd, DISCARD = 0xfffffffc };
 #define NOWHERE SIZE_MAX
 
 // A handle is a reference's generation and its index in the frame. What takes the place of a released reference is of
@@ -58,6 +82,7 @@ typedef struct Frame {
     const Function *function;
     PyThreadState *released;  // set while the GIL is released
     bool misused;             // Python was used while the GIL was released
+    bool refused;             // an argument was of the wrong type
     Error error;
     uint64_t generation;  // of the references it gets next
     size_t used, room;
@@ -374,8 +399,11 @@ uint32_t bpy_next(uint64_t iterator, uint64_t *item) {
 void bpy_refuse(uint64_t handle, uint32_t why, const char *text, size_t size) {
     PyObject *object = usable(handle);
     if (!object) return;
-    PyObject *classes[] = {PyExc_TypeError, PyExc_OverflowError, PyExc_ValueError, PyExc_TypeError};
+    PyObject *errors[] = {
+        PyExc_TypeError, PyExc_OverflowError, PyExc_ValueError, PyExc_TypeError, PyExc_RuntimeError
+    };
     size_t index = index_of(handle);
+    top->refused = index < top->function->count;
     PyObject *place = index < top->function->count
                           ? PyUnicode_FromFormat("argument '%U': ", top->function->parameters[index].name)
                           : PyUnicode_FromString("");
@@ -384,7 +412,7 @@ void bpy_refuse(uint64_t handle, uint32_t why, const char *text, size_t size) {
     if (reason && why == 0) {
         PyErr_Format(PyExc_TypeError, "%Uexpected %U, got %U", place, reason, type);
     } else if (reason) {
-        PyErr_Format(classes[why & 3], "%U%U", place, reason);
+        PyErr_Format(errors[why], "%U%U", place, reason);
     }
     Py_XDECREF(place);
     Py_XDECREF(type);
@@ -437,29 +465,256 @@ uint32_t bpy_forget(void) {
     return true;
 }
 
-// The objects that Blood keeps after a call, by number. It is never released, like any other global in C.
+// The types of the bridge's own objects, made at the first import and never released, like any other global in C.
+enum { CELL, VALUE, METHOD, TYPES };
+static PyObject *types[TYPES], *bound_method;
+
+// An object that Blood keeps after a call. A cell is loose until an instance holds it: then it goes with the instance,
+// and Python's garbage collector sees it.
+typedef struct {
+    PyObject_HEAD
+    PyObject *number, *object;
+    bool loose;
+} Cell;
+
+// Where each cell is, by its number.
 static PyObject *kept;
 
-// Returns the object's number, or 0 on failure.
-uint64_t bpy_keep(uint64_t handle) {
-    PyObject *object = usable(handle);
-    if (!object) return 0;
-    uint64_t number = next_generation();
-    PyObject *key = PyLong_FromUnsignedLongLong(number);
-    bool good = key && PyDict_SetItem(kept, key, object) == 0;
-    Py_XDECREF(key);
-    return succeed(good) ? number : 0;
+// Show an object's type, and what it holds or NULL, to the garbage collector.
+static int visit_both(PyObject *self, PyObject *held, visitproc visit, void *arg) {
+    int stop = visit((PyObject *)Py_TYPE(self), arg);
+    return stop || !held ? stop : visit(held, arg);
 }
 
-// An object that was kept, and is released if `last`.
+static int visit_cell(PyObject *self, visitproc visit, void *arg) {
+    return visit_both(self, ((Cell *)self)->object, visit, arg);
+}
+
+static void free_cell(PyObject *self) {
+    Cell *cell = (Cell *)self;
+    PyTypeObject *type = Py_TYPE(self);
+    PyObject_GC_UnTrack(self);
+    Error error;
+    PyErr_Fetch(&error.type, &error.value, &error.trace);
+    if (cell->number && PyDict_DelItem(kept, cell->number) < 0) PyErr_Clear();  // `bpy_keep` failed before it was there
+    PyErr_Restore(error.type, error.value, error.trace);
+    Py_XDECREF(cell->number);
+    Py_XDECREF(cell->object);
+    PyObject_GC_Del(self);
+    Py_DECREF(type);
+}
+
+// Returns the object's number, or 0 on failure. With `briefly`, it is released at the end of the call unless an
+// instance holds it by then.
+uint64_t bpy_keep(uint64_t handle, uint32_t briefly) {
+    PyObject *object = usable(handle);
+    if (!object) return 0;
+    Cell *cell = PyObject_GC_New(Cell, (PyTypeObject *)types[CELL]);
+    if (!cell) return succeed(false);
+    uint64_t number = next_generation();
+    cell->number = PyLong_FromUnsignedLongLong(number);
+    cell->object = Py_NewRef(object);
+    cell->loose = !briefly;
+    PyObject_GC_Track(cell);
+    PyObject *place = cell->number ? PyLong_FromVoidPtr(cell) : NULL;
+    bool good = place && PyDict_SetItem(kept, cell->number, place) == 0;
+    Py_XDECREF(place);
+    if (!good) Py_DECREF(cell);
+    return succeed(good) && (!briefly || own((PyObject *)cell)) ? number : 0;
+}
+
+// The cell of that number, borrowed, or NULL with an exception.
+static Cell *cell_of(uint64_t number) {
+    PyObject *key = PyLong_FromUnsignedLongLong(number);
+    PyObject *place = key ? PyDict_GetItemWithError(kept, key) : NULL;
+    if (key && !place) PyErr_SetString(PyExc_ReferenceError, "Blood used an object that it didn't keep");
+    Py_XDECREF(key);
+    return place ? PyLong_AsVoidPtr(place) : NULL;
+}
+
+static void let_go(Cell *cell) {
+    if (!cell->loose) return;
+    cell->loose = false;
+    Py_DECREF(cell);
+}
+
+// An object that was kept, and is released if `last`. Then only an instance can still hold it.
 uint64_t bpy_kept(uint64_t number, uint32_t last) {
     if (!may_use_python()) return 0;
-    PyObject *key = PyLong_FromUnsignedLongLong(number);
-    PyObject *object = key ? Py_XNewRef(PyDict_GetItemWithError(kept, key)) : NULL;
-    if (key && !object) PyErr_SetString(PyExc_ReferenceError, "Blood used an object that it didn't keep");
-    if (object && last) PyDict_DelItem(kept, key);  // can't fail, as the key is there
-    Py_XDECREF(key);
+    Cell *cell = cell_of(number);
+    if (!cell) return own(NULL);
+    PyObject *object = Py_NewRef(cell->object);
+    if (last) let_go(cell);
     return own(object);
+}
+
+// What an instance has in its slot: where its value is in Blood, and the objects that the value holds.
+typedef struct {
+    PyObject_HEAD
+    PyObject *holder;  // of its class
+    uint64_t key;      // in the class's table, or 0
+    PyObject *held;    // a list of cells, or NULL
+} Value;
+
+static int visit_value(PyObject *self, visitproc visit, void *arg) {
+    return visit_both(self, ((Value *)self)->held, visit, arg);
+}
+
+static uint64_t current_table;  // guarded by the GIL
+
+uint64_t bpy_current_table(void) { return current_table; }
+
+// Run an operation on a class's table. This needs no frame, as an instance can be dropped outside a call.
+static uint64_t use_table(const Class *class, uint64_t operation, uint64_t word) {
+    current_table = class->table;
+    return brongersmai_dispatch(class->unit << UNIT_BITS | operation, word);
+}
+
+static void free_value(PyObject *self) {
+    Value *value = (Value *)self;
+    PyTypeObject *type = Py_TYPE(self);
+    PyObject_GC_UnTrack(self);
+    use_table(PyModule_GetState(value->holder), DROP, value->key);
+    Py_XDECREF(value->held);
+    Py_DECREF(value->holder);
+    PyObject_GC_Del(self);
+    Py_DECREF(type);
+}
+
+// The holder of a class, by the full name of its Blood type, or NULL with the error kept.
+static PyObject *holder_of(const char *path, size_t size) {
+    if (!may_use_python()) return NULL;
+    const Class *own = top->function->class;
+    if (own && own->path_size == size && !memcmp(own->path, path, size)) return top->function->holder;
+    PyObject *name = text_from(path, size);
+    PyObject *holder = name ? PyDict_GetItemWithError(top->function->classes, name) : NULL;
+    if (name && !holder) {
+        PyErr_Format(PyExc_RuntimeError, "%R isn't in the extension: add it to `classes` in setup.py", name);
+    }
+    Py_XDECREF(name);
+    if (!holder) keep_error();
+    return holder;
+}
+
+static Class *class_of(const char *path, size_t size) {
+    PyObject *holder = holder_of(path, size);
+    return holder ? PyModule_GetState(holder) : NULL;
+}
+
+// The class's table in Blood, or 0 on failure.
+uint64_t bpy_table(const char *path, size_t size) {
+    Class *class = class_of(path, size);
+    return class ? class->table : 0;
+}
+
+static PyObject *allocate(const Class *class, PyObject *type) {
+    PyObject *nothing = PyTuple_New(0);  // which Python always has
+    PyObject *object = class->allocate((PyTypeObject *)type, nothing, NULL);
+    Py_DECREF(nothing);
+    return object;
+}
+
+// A new instance, without a value. An enum's is of the subclass for the variant.
+uint64_t bpy_instance(const char *path, size_t size, uint64_t variant) {
+    Class *class = class_of(path, size);
+    if (!class) return 0;
+    bool plain = PyList_Size(class->variants) == 0;
+    return own(allocate(class, plain ? class->type : PyList_GetItem(class->variants, (Py_ssize_t)variant)));
+}
+
+// The constant of an enum whose variants have no fields.
+uint64_t bpy_constant(const char *path, size_t size, uint64_t variant) {
+    Class *class = class_of(path, size);
+    return class ? own(Py_XNewRef(PyList_GetItem(class->variants, (Py_ssize_t)variant))) : 0;
+}
+
+// What is in an instance's slot, borrowed, or NULL.
+static Value *slot_of(const Class *class, PyObject *object) {
+    descrgetfunc get = (descrgetfunc)PyType_GetSlot(Py_TYPE(class->slot), Py_tp_descr_get);
+    PyObject *value = get(class->slot, object, NULL);
+    if (!value) PyErr_Clear();
+    Py_XDECREF(value);
+    return (Value *)value;
+}
+
+// Where an instance's value is. Returns 1, 2 if it is no instance, or 0 on failure.
+uint32_t bpy_value(uint64_t handle, const char *path, size_t size, uint64_t *table, uint64_t *key) {
+    Class *class = class_of(path, size);
+    PyObject *object = class ? object_of(handle) : NULL;
+    if (!object) return FAILED;
+    if (!PyObject_TypeCheck(object, (PyTypeObject *)class->type)) return WRONG_TYPE;
+    Value *value = slot_of(class, object);
+    if (!value) {
+        PyObject *name = PyType_GetName((PyTypeObject *)class->type);
+        const char *message = "the constructor of a class based on %R must return a value for that class too";
+        PyErr_Format(PyExc_TypeError, message, name);
+        Py_DECREF(name);
+        return succeed(false);
+    }
+    *table = class->table;
+    *key = value->key;
+    return OPENED;
+}
+
+// Give an instance its value, which is dropped with it, or on failure.
+uint32_t bpy_give(uint64_t handle, const char *path, size_t size, uint64_t key) {
+    PyObject *holder = holder_of(path, size), *object = holder ? object_of(handle) : NULL;
+    if (!object) return false;
+    Value *value = PyObject_GC_New(Value, (PyTypeObject *)types[VALUE]);
+    if (!value) {
+        use_table(PyModule_GetState(holder), DROP, key);
+        return succeed(false);
+    }
+    value->holder = Py_NewRef(holder);
+    value->key = key;
+    value->held = NULL;
+    PyObject_GC_Track(value);
+    PyObject *slot = ((Class *)PyModule_GetState(holder))->slot;
+    descrsetfunc set = (descrsetfunc)PyType_GetSlot(Py_TYPE(slot), Py_tp_descr_set);
+    bool good = set(slot, object, (PyObject *)value) == 0;
+    Py_DECREF(value);
+    return succeed(good);
+}
+
+uint32_t bpy_adopt(uint64_t handle, const char *path, size_t size, uint64_t boxed) {
+    Class *class = class_of(path, size);
+    return class && bpy_give(handle, path, size, use_table(class, ADOPT, boxed));
+}
+
+// Drop a value in a box, if it is still there.
+void bpy_discard(const char *path, size_t size, uint64_t boxed) {
+    Class *class = class_of(path, size);
+    if (class) use_table(class, DISCARD, boxed);
+}
+
+// Make an instance hold exactly these of the kept objects.
+uint32_t bpy_hold(uint64_t handle, const char *path, size_t size, const uint64_t *numbers, size_t count) {
+    Class *class = class_of(path, size);
+    PyObject *object = class ? object_of(handle) : NULL;
+    if (!object) return false;
+    Value *value = slot_of(class, object);
+    if (!count && !value->held) return true;
+    PyObject *cells = PyList_New(0);
+    bool good = cells;
+    for (size_t i = 0; good && i < count; i++) {
+        Cell *cell = cell_of(numbers[i]);
+        good = cell && PyList_Append(cells, (PyObject *)cell) == 0;
+        if (good) let_go(cell);
+    }
+    if (good) {
+        PyObject *old = value->held;
+        value->held = cells;
+        cells = old;
+    }
+    Py_XDECREF(cells);
+    return succeed(good);
+}
+
+// End an iteration, or an asynchronous one.
+void bpy_stop(uint32_t asynchronous) {
+    if (!may_use_python()) return;
+    PyErr_SetNone(asynchronous ? PyExc_StopAsyncIteration : PyExc_StopIteration);
+    keep_error();
 }
 
 void bpy_detach(void) {
@@ -491,6 +746,8 @@ static PyObject *run(Frame *frame) {
         PyErr_Format(frame->function->trap, "%s", blood_last_trap_msg());
     } else if (frame->misused) {
         PyErr_SetString(PyExc_RuntimeError, "Blood used Python while the GIL was released");
+    } else if (!object && frame->refused && frame->function->operator) {
+        object = Py_NewRef(Py_NotImplemented);
     } else if (!object && frame->error.type) {
         PyErr_Restore(frame->error.type, frame->error.value, frame->error.trace);
         frame->error = (Error){0};
@@ -562,7 +819,7 @@ static bool bind(Frame *frame, PyObject *const *arguments, size_t given, PyObjec
         );
         return false;
     }
-    if (function->count > frame->room && !grow(frame, function->count)) return false;
+    if (function->count + 2 > frame->room && !grow(frame, function->count + 2)) return false;  // two more for `construct`
     frame->used = function->count;
     if (!bind_rest(frame, arguments, given)) return false;
     for (size_t i = 0; i < given && i < function->positional; i++) set_argument(frame, i, Py_NewRef(arguments[i]));
@@ -589,6 +846,105 @@ static PyObject *call(PyObject *self, PyObject *const *arguments, Py_ssize_t giv
     return result;
 }
 
+// `__new__`: make an instance, which Blood finds after the arguments and gives its value. Its class comes next.
+static PyObject *construct(PyObject *self, PyObject *const *arguments, Py_ssize_t given, PyObject *keywords) {
+    const Function *function = PyModule_GetState(self);
+    PyObject *type = given ? arguments[0] : Py_None, *class = function->class->type;
+    if (!PyType_Check(type) || !PyType_IsSubtype((PyTypeObject *)type, (PyTypeObject *)class)) {
+        PyErr_Format(PyExc_TypeError, "__new__() needs %R or a subclass first", class);
+        return NULL;
+    }
+    Frame frame;
+    enter(&frame, function);
+    PyObject *object = bind(&frame, arguments + 1, (size_t)given - 1, keywords) ? allocate(function->class, type) : NULL;
+    PyObject *result = NULL;
+    if (object) {
+        set_argument(&frame, frame.used++, object);
+        set_argument(&frame, frame.used++, Py_NewRef(type));
+        result = run(&frame);
+    }
+    leave(&frame);
+    return result;
+}
+
+static PyObject *refuse_to_construct(PyObject *holder, PyObject *Py_UNUSED(arguments), PyObject *Py_UNUSED(keywords)) {
+    PyErr_Format(PyExc_TypeError, "%R has no constructor", ((Class *)PyModule_GetState(holder))->type);
+    return NULL;
+}
+
+static PyMethodDef no_constructor = {
+    "__new__", (PyCFunction)(void (*)(void))refuse_to_construct, METH_VARARGS | METH_KEYWORDS, NULL
+};
+
+// A method. Python's built-in functions don't bind to an instance, so this wraps one and does.
+typedef struct {
+    PyObject_HEAD
+    PyObject *(*vectorcall)(PyObject *, PyObject *const *, size_t, PyObject *);
+    PyObject *function;
+} Method;
+
+static PyObject *call_method(PyObject *self, PyObject *const *arguments, size_t given, PyObject *keywords) {
+    PyObject *state = PyCFunction_GetSelf(((Method *)self)->function);
+    return call(state, arguments, (Py_ssize_t)(given & SIZE_MAX >> 1), keywords);  // the highest bit is a flag
+}
+
+static PyObject *call_with_tuple(PyObject *self, PyObject *arguments, PyObject *keywords) {
+    return PyObject_Call(((Method *)self)->function, arguments, keywords);
+}
+
+static PyObject *bind_method(PyObject *self, PyObject *object, PyObject *Py_UNUSED(type)) {
+    return object ? PyObject_CallFunctionObjArgs(bound_method, self, object, NULL) : Py_NewRef(self);
+}
+
+// A method looks like the function, but also has `__get__`.
+static PyObject *method_attribute(PyObject *self, PyObject *name) {
+    PyObject *found = PyObject_GetAttr(((Method *)self)->function, name);
+    if (found || !PyErr_ExceptionMatches(PyExc_AttributeError)) return found;
+    PyErr_Clear();
+    return PyObject_GenericGetAttr(self, name);
+}
+
+static void free_method(PyObject *self) {
+    PyTypeObject *type = Py_TYPE(self);
+    Py_DECREF(((Method *)self)->function);
+    PyObject_Free(self);
+    Py_DECREF(type);
+}
+
+static PyObject *new_method(PyObject *function) {
+    Method *method = PyObject_New(Method, (PyTypeObject *)types[METHOD]);
+    if (!method) return NULL;
+    method->vectorcall = call_method;
+    method->function = Py_NewRef(function);
+    return (PyObject *)method;
+}
+
+// Python 3.11 has this flag, but its headers show it only from 3.12 on.
+#define HAVE_VECTORCALL (1UL << 11)
+#define OWN_TYPE (Py_TPFLAGS_DEFAULT | Py_TPFLAGS_DISALLOW_INSTANTIATION)
+
+static PyMemberDef method_members[] = {
+    {"__vectorcalloffset__", T_PYSSIZET, offsetof(Method, vectorcall), READONLY, NULL}, {0}
+};
+// Neither needs a `tp_clear`, as whatever holds them has one.
+static PyType_Slot cell_slots[] = {{Py_tp_traverse, visit_cell}, {Py_tp_dealloc, free_cell}, {0}};
+static PyType_Slot value_slots[] = {{Py_tp_traverse, visit_value}, {Py_tp_dealloc, free_value}, {0}};
+static PyType_Slot method_slots[] = {
+    {Py_tp_call, call_with_tuple},
+    {Py_tp_descr_get, bind_method},
+    {Py_tp_getattro, method_attribute},
+    {Py_tp_members, method_members},
+    {Py_tp_dealloc, free_method},
+    {0}
+};
+static PyType_Spec type_specs[TYPES] = {
+    [CELL] = {"brongersmai.cell", sizeof(Cell), 0, OWN_TYPE | Py_TPFLAGS_HAVE_GC, cell_slots},
+    [VALUE] = {"brongersmai.value", sizeof(Value), 0, OWN_TYPE | Py_TPFLAGS_HAVE_GC, value_slots},
+    [METHOD] = {
+        "brongersmai.method", sizeof(Method), 0, OWN_TYPE | HAVE_VECTORCALL | Py_TPFLAGS_METHOD_DESCRIPTOR, method_slots
+    },
+};
+
 static void free_function(void *self) {
     Function *function = PyModule_GetState(self);
     for (size_t i = 0; i < function->count; i++) {
@@ -599,10 +955,24 @@ static void free_function(void *self) {
     Py_XDECREF(function->errors);
     Py_XDECREF(function->trap);
     Py_XDECREF(function->spec);
+    Py_XDECREF(function->classes);
+    Py_XDECREF(function->holder);
 }
 
 static PyModuleDef function_module = {
     PyModuleDef_HEAD_INIT, .m_name = "function", .m_size = sizeof(Function), .m_free = free_function
+};
+
+static void free_class(void *self) {
+    Class *class = PyModule_GetState(self);
+    Py_XDECREF(class->type);
+    Py_XDECREF(class->slot);
+    Py_XDECREF(class->variants);
+    Py_XDECREF(class->spec);
+}
+
+static PyModuleDef class_module = {
+    PyModuleDef_HEAD_INIT, .m_name = "class", .m_size = sizeof(Class), .m_free = free_class
 };
 
 static PyObject *attribute(const char *module, const char *name) {
@@ -639,28 +1009,87 @@ static bool add_parameter(Function *function, const char *name, const char *fall
 
 // Everything the module's parts share while it is being filled.
 typedef struct {
-    PyObject *module, *package, *name, *errors, *trap, *spec;
+    PyObject *module, *package, *name, *errors, *trap, *spec, *classes;
+    PyObject *made;  // the module's exception classes, by the full name of their Blood type
+    // The class that is being made, or NULLs. An enum's variant is a class of its own, with its enum's holder.
+    PyObject *holder, *base, *members;
+    PyObject *constants;  // functions that make its class attributes, an enum's variants first
+    bool variant;
+    const char *class_name, *class_doc, *signature;
 } Building;
 
-static bool add_function(const Building *building, uint64_t operation, const char **spec) {
+static bool is(const char *text, const char *other) { return strcmp(text, other) == 0; }
+
+// A dict's value, or NULL, with an exception only if the search failed. Python's own function hides that.
+static PyObject *find(PyObject *dict, const char *name) {
+    PyObject *key = PyUnicode_FromString(name);
+    PyObject *found = key ? Py_XNewRef(PyDict_GetItemWithError(dict, key)) : NULL;
+    Py_XDECREF(key);
+    return found;
+}
+
+// Put a value in a dict, and give it up. Without a value, this fails.
+static bool put(PyObject *dict, const char *name, PyObject *value) {
+    bool good = value && PyDict_SetItemString(dict, name, value) == 0;
+    Py_XDECREF(value);
+    return good;
+}
+
+// The property `name`, given another function: `kind` is "getter", "setter" or "deleter".
+static PyObject *add_to_property(PyObject *members, const char *name, const char *kind, PyObject *function) {
+    PyObject *property = find(members, name);
+    if (!property && !PyErr_Occurred()) property = PyObject_CallNoArgs((PyObject *)&PyProperty_Type);
+    PyObject *made = property ? PyObject_CallMethod(property, kind, "O", function) : NULL;
+    Py_XDECREF(property);
+    return made;
+}
+
+// Put a function in the class that is being made.
+static bool add_member(Building *building, const char *kind, const char *name, PyObject *function) {
+    if (is(kind, "constant") || is(kind, "unit")) {
+        return PyDict_SetItemString(building->constants, name, function) == 0;
+    }
+    if (is(kind, "def") || is(kind, "new")) return PyDict_SetItemString(building->members, name, function) == 0;
+    PyObject *member = new_method(function);
+    if (member && !is(kind, "method") && !is(kind, "operator")) {
+        PyObject *method = member;
+        if (is(kind, "classmethod")) {
+            PyObject *class_method = attribute("builtins", kind);
+            member = class_method ? PyObject_CallFunctionObjArgs(class_method, method, NULL) : NULL;
+            Py_XDECREF(class_method);
+        } else {
+            member = add_to_property(building->members, name, kind, method);
+        }
+        Py_DECREF(method);
+    }
+    return put(building->members, name, member);
+}
+
+static bool add_function(Building *building, uint64_t unit, const char *kind, const char **spec) {
     PyObject *self = PyModule_Create(&function_module);
     if (!self) return false;
     Function *function = PyModule_GetState(self);
-    function->operation = operation;
+    function->operation = unit << UNIT_BITS | strtoull(next(spec), NULL, 10);
     function->errors = Py_NewRef(building->errors);
     function->trap = Py_NewRef(building->trap);
     function->spec = Py_NewRef(building->spec);
-    const char *name = next(spec);
+    function->classes = Py_NewRef(building->classes);
+    function->holder = Py_XNewRef(building->holder);
+    function->class = building->holder ? PyModule_GetState(building->holder) : NULL;
+    function->operator = is(kind, "operator");
+    const char *name = next(spec), *doc = next(spec);
+    bool constructs = is(kind, "new") || is(kind, "unit");
+    if (is(kind, "new")) building->signature = doc + strlen(name);
     function->method = (PyMethodDef){
-        name, (PyCFunction)(void (*)(void))call, METH_FASTCALL | METH_KEYWORDS, next(spec)
+        name, (PyCFunction)(void (*)(void))(constructs ? construct : call), METH_FASTCALL | METH_KEYWORDS, doc
     };
     function->rest = function->named = NOWHERE;
     bool good = true;
     size_t only_keyword = NOWHERE;
     for (const char *parameter; good && *(parameter = next(spec));) {
-        if (strcmp(parameter, "/") == 0) {
+        if (is(parameter, "/")) {
             function->only_positional = function->count;
-        } else if (strcmp(parameter, "*") == 0) {
+        } else if (is(parameter, "*")) {
             only_keyword = function->count;
         } else {
             size_t stars = strspn(parameter, "*");
@@ -672,7 +1101,8 @@ static bool add_function(const Building *building, uint64_t operation, const cha
     }
     function->positional = only_keyword < function->count ? only_keyword : function->count;
     PyObject *made = good ? PyCFunction_NewEx(&function->method, self, building->name) : NULL;
-    good = made && PyModule_AddObjectRef(building->module, name, made) == 0;
+    good = made && (building->holder ? add_member(building, kind, name, made)
+                                     : PyModule_AddObjectRef(building->module, name, made) == 0);
     Py_XDECREF(made);
     Py_DECREF(self);
     return good;
@@ -690,13 +1120,18 @@ static PyObject *add_exception(const Building *building, const char *name, PyObj
     return made;
 }
 
+// Add an error of a service's functions. The services of one module share an exception class for the same error.
 static bool add_error(const Building *building, const char **spec) {
-    const char *name = next(spec);
-    PyObject *base = attribute("builtins", next(spec));
-    PyObject *made = base ? add_exception(building, name, base, next(spec)) : NULL;
-    bool good = made && PyList_Append(building->errors, made) == 0;
+    const char *path = next(spec), *name = next(spec), *base_name = next(spec), *doc = next(spec);
+    PyObject *made = find(building->made, path);
+    if (!made && !PyErr_Occurred()) {
+        PyObject *base = attribute("builtins", base_name);
+        made = base ? add_exception(building, name, base, doc) : NULL;
+        Py_XDECREF(base);
+    }
+    bool good = made && PyDict_SetItemString(building->made, path, made) == 0
+                && PyList_Append(building->errors, made) == 0;
     Py_XDECREF(made);
-    Py_XDECREF(base);
     return good;
 }
 
@@ -704,8 +1139,6 @@ static bool add_error(const Building *building, const char **spec) {
 // that `import package.submodule` works.
 static bool start_module(Building *building, PyObject *extension, const char **spec) {
     const char *name = next(spec), *doc = next(spec);
-    Py_CLEAR(building->errors);
-    building->module = extension;
     if (*name) {
         PyObject *full = PyUnicode_FromFormat("%S.%s", building->package, name);
         PyObject *submodule = full ? PyImport_AddModuleObject(full) : NULL;
@@ -714,8 +1147,126 @@ static bool start_module(Building *building, PyObject *extension, const char **s
         building->module = submodule;  // borrowed: `sys.modules` holds it
         if (!submodule || PyModule_AddObjectRef(extension, name, submodule) < 0) return false;
     }
-    building->errors = PyModule_SetDocString(building->module, doc) == 0 ? PyList_New(0) : NULL;
-    return building->errors;
+    Py_XDECREF(building->made);
+    building->made = PyModule_SetDocString(building->module, doc) == 0 ? PyDict_New() : NULL;
+    return building->made;
+}
+
+// Start a class, from its slots on in the spec. A variant has the names of its fields there instead.
+static bool start_members(Building *building, const char *name, const char *doc, const char **spec) {
+    building->class_name = name;
+    building->class_doc = doc;
+    building->signature = NULL;
+    building->members = PyDict_New();
+    building->constants = building->members ? PyDict_New() : NULL;
+    PyObject *slots = building->constants ? PyList_New(0) : NULL;
+    PyObject *names = slots && building->variant ? PyList_New(0) : Py_XNewRef(slots);
+    bool good = names && PyDict_SetItemString(building->members, "__module__", building->name) == 0
+                && PyDict_SetItemString(building->members, "__slots__", slots) == 0;
+    for (const char *field; good && *(field = next(spec));) {
+        PyObject *text = PyUnicode_FromString(field);
+        good = text && PyList_Append(names, text) == 0;
+        Py_XDECREF(text);
+    }
+    if (good && building->variant) {
+        PyObject *enumeration = PyType_GetQualName((PyTypeObject *)building->base);
+        good = put(building->members, "__match_args__", PyList_AsTuple(names))
+               && put(building->members, "__qualname__", PyUnicode_FromFormat("%U.%s", enumeration, name));
+        Py_DECREF(enumeration);
+    }
+    Py_XDECREF(names);
+    Py_XDECREF(slots);
+    return good;
+}
+
+static bool start_class(Building *building, uint64_t unit, const char **spec) {
+    const char *path = next(spec), *name = next(spec), *doc = next(spec), *base = next(spec);
+    building->variant = false;
+    building->holder = PyModule_Create(&class_module);
+    if (!building->holder) return false;
+    Class *class = PyModule_GetState(building->holder);
+    class->unit = unit;
+    class->path = path;
+    class->path_size = strlen(path);
+    class->spec = Py_NewRef(building->spec);
+    class->variants = PyList_New(0);
+    if (!class->variants || PyDict_SetItemString(building->classes, path, building->holder) < 0) return false;
+    building->base = PyObject_GetAttrString(building->module, base);
+    if (!building->base && PyErr_ExceptionMatches(PyExc_AttributeError)) {
+        PyErr_Clear();
+        building->base = attribute("builtins", base);
+    }
+    return building->base && start_members(building, name, doc, spec);
+}
+
+// Each class's table, by its unit. Every import shares them, as Blood can't have many. The build counts the units.
+static uint64_t tables[BRONGERSMAI_UNITS];
+
+// Take the slot for the value away from the class, so that only the shim has it.
+static bool take_slot(Class *class) {
+    class->slot = PyObject_GetAttrString(class->type, "blood");
+    if (!class->slot || PyObject_SetAttrString(class->type, "blood", NULL) < 0) return false;
+    if (PyObject_SetAttrString(class->type, "__slots__", NULL) < 0) return false;  // or copying would seem to work
+    PyTypeObject *base = (PyTypeObject *)class->type;
+    while (PyType_GetFlags(base) & Py_TPFLAGS_HEAPTYPE) base = PyType_GetSlot(base, Py_tp_base);
+    class->allocate = (newfunc)PyType_GetSlot(base, Py_tp_new);
+    if (!tables[class->unit]) tables[class->unit] = use_table(class, MAKE_TABLE, 0);
+    class->table = tables[class->unit];
+    return true;
+}
+
+// The class attributes whose values Blood makes, which can be instances of the class.
+static bool add_constants(const Building *building, const Class *class) {
+    PyObject *name, *function;
+    Py_ssize_t place = 0;
+    while (PyDict_Next(building->constants, &place, &name, &function)) {
+        const Function *state = PyModule_GetState(PyCFunction_GetSelf(function));
+        bool constructs = state->method.ml_meth == (PyCFunction)(void (*)(void))construct;
+        PyObject *value = PyObject_CallFunctionObjArgs(function, constructs ? class->type : NULL, NULL);
+        int failed = value ? PyObject_SetAttr(class->type, name, value) : -1;
+        if (!failed && constructs) failed = PyList_Append(class->variants, value);
+        Py_XDECREF(value);
+        if (failed) return false;
+    }
+    return true;
+}
+
+static void forget(PyObject **place) { Py_CLEAR(*place); }
+
+// Make the class that was started, if any.
+static bool finish_class(Building *building) {
+    if (!building->members) return true;
+    Class *class = PyModule_GetState(building->holder);
+    const char *name = building->class_name, *signature = building->signature, *doc = building->class_doc;
+    bool good = true;
+    if (!signature) good = put(building->members, "__new__", PyCFunction_New(&no_constructor, building->holder));
+    // Python reads the signature from the first `__doc__` that a class has.
+    PyObject *text = signature ? PyUnicode_FromFormat("%s%s%s", name, signature, doc) : PyUnicode_FromString(doc);
+    good = put(building->members, "__doc__", text) && good;
+    PyObject *type = good ? PyObject_CallFunction((PyObject *)&PyType_Type, "s(O)O", name, building->base, building->members)
+                          : NULL;
+    text = type ? PyUnicode_FromString(doc) : NULL;
+    good = text && PyObject_SetAttrString(type, "__doc__", text) == 0;
+    Py_XDECREF(text);
+    if (good && building->variant) {
+        good = PyList_Append(class->variants, type) == 0 && PyObject_SetAttrString(class->type, name, type) == 0;
+    } else if (good) {
+        class->type = Py_NewRef(type);
+        good = take_slot(class) && add_constants(building, class)
+               && PyModule_AddObjectRef(building->module, name, type) == 0;
+    }
+    Py_XDECREF(type);
+    forget(&building->members);
+    forget(&building->constants);
+    forget(&building->base);
+    return good;
+}
+
+static bool start_variant(Building *building, const char **spec) {
+    const char *name = next(spec), *doc = next(spec);
+    building->variant = true;
+    building->base = Py_NewRef(((Class *)PyModule_GetState(building->holder))->type);
+    return start_members(building, name, doc, spec);
 }
 
 static bool fill(Building *building, PyObject *extension) {
@@ -723,7 +1274,9 @@ static bool fill(Building *building, PyObject *extension) {
     building->package = PyObject_GetAttrString(extension, "__name__");
     if (!building->package) return false;
     building->name = Py_NewRef(building->package);
-    building->trap = add_exception(building, "BloodTrap", PyExc_BaseException, "A crash in Blood code.");
+    building->classes = PyDict_New();
+    building->trap =
+        building->classes ? add_exception(building, "BloodTrap", PyExc_BaseException, "A crash in Blood code.") : NULL;
     if (!building->trap) return false;
     Function whole = {.operation = (uint64_t)SPEC_OPERATION, .trap = building->trap};
     Frame frame;
@@ -732,32 +1285,51 @@ static bool fill(Building *building, PyObject *extension) {
     leave(&frame);
     if (!building->spec) return false;
     const char *spec = PyBytes_AsString(building->spec);
-    uint64_t module = 0, function = 0;
+    uint64_t units = 0;
     bool good = true;
     while (good && *spec) {
         const char *kind = next(&spec);
-        if (strcmp(kind, "module") == 0) {
-            good = start_module(building, extension, &spec);
-            module++;
-            function = 0;
-        } else if (strcmp(kind, "error") == 0) {
+        bool module = is(kind, "module"), class = is(kind, "class");
+        if (module || class || is(kind, "variant")) good = finish_class(building);
+        if (good && (module || class)) {
+            forget(&building->holder);
+            Py_XDECREF(building->errors);
+            building->errors = PyList_New(0);
+            good = building->errors && (module ? start_module(building, extension, &spec)
+                                               : start_class(building, units, &spec));
+            units++;
+        } else if (good && is(kind, "variant")) {
+            good = start_variant(building, &spec);
+        } else if (good && is(kind, "error")) {
             good = add_error(building, &spec);
-        } else {
-            good = add_function(building, (module - 1) << 32 | function++, &spec);
+        } else if (good) {
+            good = add_function(building, units - 1, kind, &spec);
         }
+    }
+    if (good) good = finish_class(building);
+    return good;
+}
+
+// Make what every module of the extension shares.
+static bool prepare(void) {
+    if (!kept) kept = PyDict_New();
+    if (!bound_method) bound_method = kept ? attribute("types", "MethodType") : NULL;
+    bool good = bound_method;
+    for (size_t i = 0; good && i < TYPES; i++) {
+        if (!types[i]) types[i] = PyType_FromSpec(&type_specs[i]);
+        good = types[i];
     }
     return good;
 }
 
 static int execute(PyObject *extension) {
     Building building = {0};
-    if (!kept) kept = PyDict_New();
-    bool good = kept && fill(&building, extension);
-    Py_XDECREF(building.package);
-    Py_XDECREF(building.name);
-    Py_XDECREF(building.errors);
-    Py_XDECREF(building.trap);
-    Py_XDECREF(building.spec);
+    bool good = prepare() && fill(&building, extension);
+    PyObject **parts[] = {
+        &building.package, &building.name,   &building.errors, &building.trap,    &building.spec,     &building.classes,
+        &building.made,    &building.holder, &building.base,   &building.members, &building.constants
+    };
+    for (size_t i = 0; i < sizeof parts / sizeof *parts; i++) forget(parts[i]);
     return good ? 0 : -1;
 }
 
@@ -768,5 +1340,5 @@ static PyModuleDef extension_module = {
 
 #pragma GCC visibility pop
 
-// BRONGERSMAI_INIT is `PyInit_` and the module's name, defined by the build.
+// The build defines BRONGERSMAI_INIT as `PyInit_` and the module's name.
 PyMODINIT_FUNC BRONGERSMAI_INIT(void) { return PyModuleDef_Init(&extension_module); }
