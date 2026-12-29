@@ -1,0 +1,55 @@
+namespace demo
+
+/// A class instance with heap-owned state. `None` in the table means "checked out by a running method".
+pub struct Counter { priv n: i64, priv tag: str }
+
+@export("demo_table_new")
+pub fn demo_table_new() -> u64 { std.hot.box_new(std.SlotMap.new<Option<Counter>>()) }
+
+@export("demo_counter_new")
+pub fn demo_counter_new(table: u64, n: i64) -> u64 {
+    std.hot.try_with_box_mut<std.SlotMap<Option<Counter>>, u64>(table) { mut m =>
+        m.insert(.Some(Counter { n, tag: "a heap-allocated tag, longer than 23 bytes: $n" })).raw()
+    } ?? 0
+}
+
+priv fn take(table: u64, key: u64) -> Option<Counter> {
+    std.hot.try_with_box_mut<std.SlotMap<Option<Counter>>, Option<Counter>>(table) { mut m =>
+        let k = std.SlotMap.Key.from_raw<Option<Counter>>(key) ?? return .None
+        let out: Option<Counter> = .None
+        m.update(k) { mut slot => out = std.mem.replace(mut slot, .None) } ?? ()
+        move out
+    } ?? .None
+}
+priv fn put(table: u64, key: u64, move c: Counter) {
+    let cell: Option<Counter> = .Some(move c)
+    let _ = std.hot.try_with_box_mut<std.SlotMap<Option<Counter>>, ()>(table) { mut m =>
+        if std.SlotMap.Key.from_raw<Option<Counter>>(key) is .Some(k) {
+            m.update(k) { mut slot => slot = std.mem.replace(mut cell, .None) } ?? ()
+        }
+    }
+}
+
+/// Method: 0 = inc, 1 = call `f` with the value while the instance is checked out.
+@export("demo_counter_call")
+pub fn demo_counter_call(op: u64, args: [u64]) -> u64 {
+    provide { py.Python } {
+        let table = args[0]
+        let key = args[1]
+        let c = match take(table, key) {
+            .Some(c) => move c
+            .None => return py.Python.raise(std.bytes.of_str("already borrowed"))
+        }
+        c.n += 1
+        let r = if op == 0 { py.Python.from_i64(c.n) } else { py.Python.call1(args[2], args[3]) }
+        put(table, key, move c)
+        r
+    }
+}
+
+@export("demo_counter_drop")
+pub fn demo_counter_drop(table: u64, key: u64) {
+    let _ = std.hot.try_with_box_mut<std.SlotMap<Option<Counter>>, ()>(table) { mut m =>
+        if std.SlotMap.Key.from_raw<Option<Counter>>(key) is .Some(k) { let _ = m.remove(k) }
+    }
+}

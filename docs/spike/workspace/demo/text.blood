@@ -1,0 +1,41 @@
+namespace demo
+
+@derive(Show)
+pub struct TooLong { len: u64 }
+
+/// Text helpers.
+@derive(py.Module)
+pub service Text {
+    /// Count words of at least `min_len` bytes.
+    fn count(s: str, @py.Module(default: "1") min_len: i64) -> i64 fails { TooLong }
+    /// Greet someone.
+    fn greet(name: str) -> str
+    fn zero() -> i64
+}
+
+pub layer Text.Live: Text {
+    fn count(s: str, min_len: i64) -> i64 fails { TooLong } {
+        if s.len() > 100 { fail TooLong { len: s.len() } }
+        let n = 0i64
+        for w in std.text.split(s, " ") { if w.len().to_i64() >= min_len && w.len() > 0 { n += 1 } }
+        n
+    }
+    fn greet(name: str) -> str { "hello $name" }
+    fn zero() -> i64 { 0 }
+}
+
+@export("demo_dispatch")
+pub fn demo_dispatch(op: u64, args: [u64]) -> u64 {
+    provide { py.Python, Text.Live } { Text.Py.dispatch(op, args) }
+}
+@export("demo_spec")
+pub fn demo_spec(mut out: [u8]) -> u64 {
+    let s = Text.Py.spec()
+    let n = s.len()
+    if n > out.len() { return 0 }
+    let src = std.bytes.of_str(s)
+    for i in 0..n { out[i] = src[i] }
+    n
+}
+
+test "spec carries the default" { assert Text.Py.spec().starts_with("count(s, min_len=2)\t") }

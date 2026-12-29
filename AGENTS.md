@@ -5,6 +5,7 @@ Guidance for AI agents working in this repository.
 ## Project
 
 Python bindings for the Blood language, aiming at feature parity with PyO3. [PLAN.md](PLAN.md) holds the design, the decisions and the phases: read it before proposing anything, and update it in the same change when a decision changes.
+[docs/build-steps.md](docs/build-steps.md) holds the order of work, its progress, and when to stop and ask.
 
 `tools/` holds tools for Blood that any project can use, under MIT so that Blood can absorb them; the rest is Apache-2.0.
 

@@ -21,7 +21,8 @@ integrations with third-party Rust crates (`chrono`, `serde`, `uuid`, ...) and `
 
 ## Phase 0 results
 
-A 440-line throwaway extension: C shim, bridge package, module derive, one class.
+A 440-line throwaway extension: C shim, bridge package, module derive, one class. Kept in
+[docs/spike](docs/spike/README.md) until the bridge replaces it.
 
 | Check | Result | Detail |
 |---|---|---|
@@ -171,10 +172,10 @@ in `tools/`, usable on any Blood project and shaped so that Blood could absorb t
 
 **[`tools/blood-cov`](tools/blood-cov/README.md): line coverage. Built.** `blood build --symbols` writes source line
 tables, so lldb with one breakpoint per line can tell which lines run. Works on programs and on the spike extension
-inside Python, on macOS. Linux is first tested by CI.
-- **Open: code that runs in the compiler.** A derive runs while Blood builds, so no binary holds it and the tool
-  reports it as missed. The bridge's own derive is such code. Phase 1 has to find a way to run it in a test, or ask
-  for an exception.
+inside Python, on macOS; CI runs its tests on Linux.
+- **Code that runs in the compiler.** A derive runs while Blood builds, so the extension doesn't hold it and the tool
+  reports it as missed. But a derive is an ordinary function: a small program can call it with a `Schema` made by
+  hand, and the tool measures that. Tried on the prototype's derive with an empty `Schema`.
 
 **`tools/blood-style`: formatter and naming checks,** in the spirit of ruff. Written in Blood.
 - *Format:* one layout and no options. Lines up to 120, 4 spaces, one item per line with a trailing comma once
@@ -189,7 +190,8 @@ inside Python, on macOS. Linux is first tested by CI.
 - The parser is refused as a dependency outside Blood's repository, so the tool builds inside a checkout of
   Blood pinned to our version. Only our developers and CI need that, not users of the bridge.
 
-**Getting them absorbed.** Blood takes issues but no outside pull requests, so we would offer them in an issue.
+**Getting them absorbed.** Blood takes issues but no outside pull requests, so we would offer them in an issue,
+once the bindings are open source.
 Blood is MIT, so `tools/` is too; the bridge stays Apache-2.0.
 
 ## Parity with PyO3
@@ -226,7 +228,7 @@ Totals: 12 direct, 8 different, 3 gaps.
 
 ## Phases
 
-Sizes are rough guesses.
+Sizes are rough guesses. [docs/build-steps.md](docs/build-steps.md) says how each is carried out, and tracks progress.
 
 **0. Spike. Done.** Results above.
 
@@ -258,8 +260,8 @@ when something needs it.
 | Blood releases break the bridge | Near certain | Exact pin; run CI against new releases before moving; use `blood rewrite` |
 | Unsound compiler: its ownership checker "still accepts some unsafe programs" | Likely at some point | Keep raw pointers in C; run tests with sanitizers |
 | A trap leaks the heap memory its call owned | Confirmed | 100,000 traps holding 8 kB each leaked about 780 MiB. Treat traps as bugs, not control flow; use `fails` for expected errors |
-| Upstream won't take patches (outside pull requests are closed) | Certain | The design needs none; file issues for blockers 1, 3, 4 and the trap leak |
+| Upstream won't take patches (outside pull requests are closed) | Certain | The design needs none. Issues for blockers 1, 3, 4 and the trap leak wait until we are open source |
 | A Blood release changes the parser our style tool uses | Likely | Same exact pin; the tool uses few parser calls |
-| Upstream builds its own bridge or formatter | Possible | Ask in an issue before Phase 1 |
+| Upstream builds its own bridge or formatter | Possible | Accepted: we ask when we open source, and watch their releases until then |
 
 Blood itself says not to use it in production. The same applies to anything built on this bridge.

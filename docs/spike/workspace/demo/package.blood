@@ -1,0 +1,7 @@
+Package {
+    name: "demo"
+    src: "."
+    caps: []
+    deps: [Dep { name: "py", allow_ffi: true }]
+    ffi: Ffi { symbols: ["demo_*", "bpy_*"] }
+}

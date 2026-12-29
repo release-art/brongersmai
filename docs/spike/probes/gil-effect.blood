@@ -1,0 +1,22 @@
+namespace demo
+pub fn sneaky(x: i64) -> i64 { let _ = py.Python.temp(); x }
+pub fn honest(x: i64) -> i64 needs { py.Python } { let _ = py.Python.temp(); x }
+/// A detached body: a function value, so it can carry neither captures nor `needs`.
+pub fn run_detached(f: fn(i64) -> i64, x: i64) -> i64 needs { py.Python } {
+    let _ = py.Python.detach()
+    let r = f(x)
+    let _ = py.Python.attach()
+    r
+}
+/// The convenient form: a capturing closure.
+pub fn with_detached(f: () -> i64) -> i64 needs { py.Python } {
+    let _ = py.Python.detach()
+    let r = f()
+    let _ = py.Python.attach()
+    r
+}
+pub fn pure_work(x: i64) -> i64 { x * 2 }
+pub fn ok1() -> i64 needs { py.Python } { run_detached(pure_work, 1) }
+pub fn bad1() -> i64 needs { py.Python } { run_detached(honest, 1) }
+pub fn ok2(k: i64) -> i64 needs { py.Python } { with_detached({ => pure_work(k) }) }
+pub fn bad2(k: i64) -> i64 needs { py.Python } { with_detached({ => honest(k) }) }
