@@ -282,20 +282,26 @@ def test_a_trap_in_a_nested_call_only_ends_that_call(sink: ModuleType) -> None:
 
 
 def test_other_threads_run_while_the_gil_is_released(sink: ModuleType) -> None:
-    done = threading.Event()
-    beats = 0
+    stop = threading.Event()
+    stopped: list[bool] = []
+    deadline = time.monotonic() + 30
 
     def work() -> None:
-        sink.spin(300_000_000)
-        done.set()
+        while not stop.is_set() and time.monotonic() < deadline:
+            sink.spin(1_000_000)
+        stopped.append(stop.is_set())
 
     thread = threading.Thread(target=work)
-    thread.start()
-    while not done.is_set():
-        beats += 1
-        time.sleep(0.001)
-    thread.join()
-    assert beats > 10
+    interval = sys.getswitchinterval()
+    # Python itself won't switch threads in this time, so `stop` can only be set while `spin` has released the GIL.
+    sys.setswitchinterval(1000)
+    try:
+        thread.start()
+        stop.set()
+        thread.join()
+    finally:
+        sys.setswitchinterval(interval)
+    assert stopped == [True]
 
 
 def test_a_detached_function_can_fail(sink: ModuleType) -> None:
