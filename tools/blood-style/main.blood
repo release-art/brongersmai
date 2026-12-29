@@ -29,7 +29,8 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { st
         let found = check_names(path, text) catch { blood.Rejected { diags } => refusal(diags) }
         for finding in found {
             status = 1
-            std.sys.Stdio.write_out("$path:${position(text, finding.at)}: ${finding.rule}: ${finding.message}\n")?
+            let place = blood.drive_core.format_location(path, blood.drive_core.byte_to_line_col(text, finding.at.to_u64()))
+            std.sys.Stdio.write_out("$place: ${finding.rule}: ${finding.message}\n")?
         }
     }
     status
@@ -59,18 +60,4 @@ priv fn is_manifest(path: str) -> bool {
 /// Why Blood's parser refused a file, as findings.
 priv fn refusal(diags: Vec<blood.Diag>) -> Vec<Finding> {
     [Finding { at: blood.parse_offset(d), rule: "syntax", message: blood.diag.hint_word(d) } for d in diags]
-}
-
-/// `line:column` of a byte offset, both from 1. A column is a character.
-priv fn position(text: str, at: u32) -> str {
-    let line: u64 = 1
-    let column: u64 = 1
-    let bytes = std.bytes.of_str(text)
-    for i in 0..std.num.min(at.to_u64(), bytes.len()) {
-        if bytes[i] == '\n' {
-            line += 1
-            column = 1
-        } else if bytes[i] & 0xc0 != 0x80 { column += 1 }
-    }
-    "$line:$column"
 }

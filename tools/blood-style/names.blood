@@ -119,19 +119,9 @@ priv fn last_part(text: str, separator: u8) -> view str {
     text[from..]
 }
 
-priv fn is_snake(name: str) -> bool {
-    for byte in std.bytes.of_str(name) {
-        if std.text.is_ascii_upper(byte) || byte == '-' { return false }
-    }
-    true
-}
+priv fn is_snake(name: str) -> bool { name == std.text.ascii_lower_str(name) && !name.contains("-") }
 
-priv fn is_screaming(name: str) -> bool {
-    for byte in std.bytes.of_str(name) {
-        if std.text.is_ascii_lower(byte) { return false }
-    }
-    true
-}
+priv fn is_screaming(name: str) -> bool { name == std.text.ascii_upper_str(name) }
 
 /// An underscore is allowed only between digits, as in `V1_1`.
 priv fn is_camel(name: str) -> bool {
