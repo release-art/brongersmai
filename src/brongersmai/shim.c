@@ -281,7 +281,7 @@ uint32_t bpy_add(uint64_t container, uint64_t item, uint64_t value) {
         PyObject *with = object_of(value);
         return with && succeed(PyDict_SetItem(object, added, with) == 0);
     }
-    return succeed((PyAnySet_Check(object) ? PySet_Add(object, added) : PyList_Append(object, added)) == 0);
+    return succeed((PyList_Check(object) ? PyList_Append(object, added) : PySet_Add(object, added)) == 0);
 }
 
 // Make a list a tuple, in place.

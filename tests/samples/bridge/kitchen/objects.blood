@@ -26,6 +26,18 @@ pub enum Shape {
     Label(str),
 }
 
+@derive(py.FromPy, py.IntoPy)
+pub struct Wrapped<T> { value: T }
+
+/// An enum whose variants look alike and contain it.
+@derive(py.FromPy, py.IntoPy)
+pub enum Tree {
+    Leaf(i64),
+    Pair(Box<Tree>, Box<Tree>),
+    Many(Vec<Tree>),
+    Kept(Tagged),
+}
+
 /// A struct that holds an object.
 @derive(py.FromPy, py.IntoPy)
 pub struct Tagged {
@@ -51,7 +63,12 @@ pub service Objects {
     fn echo_point(v: Point) -> Point
     fn echo_settings(move v: Settings) -> Settings
     fn echo_shape(move v: Shape) -> Shape
+    fn echo_tree(move v: Tree) -> Tree
+    fn echo_wrapped(move v: Wrapped<Vec<i64>>) -> Wrapped<Vec<i64>>
+    fn echo_maybe_point(v: Option<Point>) -> Option<Point>
+    fn echo_maybe_shape(move v: Option<Shape>) -> Option<Shape>
     fn echo_tagged(move v: Tagged) -> Tagged
+    fn echo_tagged_shape(move v: (py.Object, Shape)) -> (py.Object, Shape)
     fn echo_object(v: py.Object) -> py.Object
     fn echo_objects(move v: Vec<py.Object>) -> Vec<py.Object>
     fn echo_object_dict(move v: Map<str, py.Object>) -> Map<str, py.Object>
@@ -108,7 +125,12 @@ pub layer Objects.Live: Objects needs { py.Python } {
     fn echo_point(v: Point) -> Point { v }
     fn echo_settings(move v: Settings) -> Settings { v }
     fn echo_shape(move v: Shape) -> Shape { v }
+    fn echo_tree(move v: Tree) -> Tree { v }
+    fn echo_wrapped(move v: Wrapped<Vec<i64>>) -> Wrapped<Vec<i64>> { v }
+    fn echo_maybe_point(v: Option<Point>) -> Option<Point> { v }
+    fn echo_maybe_shape(move v: Option<Shape>) -> Option<Shape> { v }
     fn echo_tagged(move v: Tagged) -> Tagged { v }
+    fn echo_tagged_shape(move v: (py.Object, Shape)) -> (py.Object, Shape) { v }
     fn echo_object(v: py.Object) -> py.Object { v }
     fn echo_objects(move v: Vec<py.Object>) -> Vec<py.Object> { v }
     fn echo_object_dict(move v: Map<str, py.Object>) -> Map<str, py.Object> { v }

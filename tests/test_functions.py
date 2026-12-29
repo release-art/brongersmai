@@ -426,7 +426,8 @@ def test_a_call_that_runs_out_of_memory_raises_memory_error(sink: ModuleType, mi
         assert sum(fails_without_memory(call, allocation) for allocation in range(40)) > 0
 
 
-def _fresh(extensions: Path, name: str) -> ModuleType:
+def fresh(extensions: Path, name: str) -> ModuleType:
+    """An extension's module before it is filled."""
     spec = importlib.util.spec_from_file_location(name, extensions / f"{name}.abi3.so")
     assert spec is not None
     return importlib.util.module_from_spec(spec)
@@ -442,14 +443,31 @@ def test_an_import_that_runs_out_of_memory_raises_memory_error(
     attempts = 3_000
     failures = 0
     for allocation in range(attempts):
-        module = _fresh(extensions, "kitchen_sink")
+        module = fresh(extensions, "kitchen_sink")
         failures += fails_without_memory(partial(execute, module), allocation)
     assert 200 < failures < attempts
     assert sink.echo_i64(1) == 1
 
 
+def test_a_first_import_that_runs_out_of_memory_can_be_tried_again(extensions: Path) -> None:
+    program = """
+        import sys
+        from pathlib import Path
+        from _imp import exec_dynamic
+        from tests.memory import fails_without_memory
+        from tests.test_functions import fresh
+        for allocation in range(5):
+            module = fresh(Path(sys.argv[1]), "kitchen_sink")
+            assert fails_without_memory(lambda: exec_dynamic(module), allocation)
+        module = fresh(Path(sys.argv[1]), "kitchen_sink")
+        exec_dynamic(module)
+        assert module.objects.keep_and_release(1) == [1, 1]
+        """
+    subprocess.run([sys.executable, "-c", textwrap.dedent(program), extensions], check=True)
+
+
 def test_a_module_without_a_name_cannot_be_filled(extensions: Path) -> None:
-    module = _fresh(extensions, "kitchen_sink")
+    module = fresh(extensions, "kitchen_sink")
     del module.__name__
     with pytest.raises((AttributeError, SystemError)):  # Python 3.11 refuses it before we do
         importlib.import_module("_imp").exec_dynamic(module)

@@ -79,7 +79,8 @@ def test_containers_keep_their_values(objects: ModuleType) -> None:
 def test_a_list_can_be_given_as_any_sequence(objects: ModuleType) -> None:
     for value in ((0, 1, 2), range(3), Numbers(), collections.deque([0, 1, 2])):
         assert objects.echo_list(value) == [0, 1, 2]
-    assert objects.echo_set(frozenset({1})) == {1}
+    for kind in (frozenset[int], type("Set", (set,), {}), type("Frozen", (frozenset,), {})):
+        assert objects.echo_set(kind({1})) == {1}
     assert objects.echo_dict(collections.OrderedDict(a=(1,))) == {"a": [1]}
 
 
@@ -129,8 +130,11 @@ def test_an_exception_while_reading_a_container_passes_through(objects: ModuleTy
 def test_data_that_contains_itself_is_refused(objects: ModuleType) -> None:
     group = SimpleNamespace(label=None)
     group.members = [group]
-    with pytest.raises(TypeError, match=r"^argument 'v': expected Shape, got SimpleNamespace$"):
-        objects.echo_shape(group)
+    many: list[object] = []
+    many.append(many)
+    for function, value in ((objects.echo_shape, group), (objects.echo_tree, many)):
+        with pytest.raises(ValueError, match=r"^nested too deeply$"):
+            function(value)
 
 
 # Structs and enums
@@ -144,6 +148,10 @@ def test_a_struct_reads_attributes_and_becomes_a_dict(objects: ModuleType) -> No
     point.x = "text"
     with pytest.raises(TypeError, match=r"^argument 'v': attribute 'x': expected float$"):
         objects.echo_point(point)
+
+
+def test_a_struct_can_have_type_parameters(objects: ModuleType) -> None:
+    assert objects.echo_wrapped(SimpleNamespace(value=(1, 2))) == {"value": [1, 2]}
 
 
 def test_a_struct_can_read_a_dict(objects: ModuleType) -> None:
@@ -166,7 +174,7 @@ def test_an_enum_takes_the_first_variant_that_fits(objects: ModuleType) -> None:
         (
             group,
             {
-                "members": [(1, 2.0), "Empty", {"x": 1.0, "class": 2}, {"members": [], "label": None}],
+                "members": [(1, 2.0), "Empty", {"x": 1.0, "class": 2}, {"members": list[object](), "label": None}],
                 "label": "four",
             },
         ),
@@ -176,6 +184,29 @@ def test_an_enum_takes_the_first_variant_that_fits(objects: ModuleType) -> None:
     for wrong in (1, (1,), (1, "x"), SimpleNamespace(members=[1], label=None), Broken(KeyError("mine"))):
         with pytest.raises(TypeError, match=r"^argument 'v': expected Shape, got \w+$"):
             objects.echo_shape(wrong)
+
+
+def test_an_enum_can_contain_itself(objects: ModuleType) -> None:
+    tree: object = 1
+    for _ in range(60):  # trying each variant at each level would take forever
+        tree = (tree, [tree, 2]) if isinstance(tree, int) else (tree, 2)
+    assert objects.echo_tree(tree) == tree
+    value = object()
+    kept = SimpleNamespace(tag="t", value=value)
+    assert objects.echo_tree((kept, [kept])) == ({"tag": "t", "value": value}, [{"tag": "t", "value": value}])
+    with pytest.raises(TypeError, match=r"^argument 'v': expected Tree, got tuple$"):
+        objects.echo_tree((1, ("x", 2)))
+    assert objects.echo_tagged_shape((value, "text")) == (value, "text")
+
+
+def test_an_optional_struct_or_enum_can_be_none(objects: ModuleType) -> None:
+    point = SimpleNamespace(x=1.5, **{"class": 2})
+    assert objects.echo_maybe_point(None) is None
+    assert objects.echo_maybe_point(point) == {"x": 1.5, "class": 2}
+    assert objects.echo_maybe_shape(None) is None
+    assert objects.echo_maybe_shape(point) == {"x": 1.5, "class": 2}
+    with pytest.raises(TypeError, match=r"^argument 'v': expected Shape or None, got int$"):
+        objects.echo_maybe_shape(1)
 
 
 # Objects

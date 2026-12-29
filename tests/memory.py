@@ -34,7 +34,7 @@ def fails_without_memory(run: Callable[[], object], allocation: int) -> bool:
     trace = sys.gettrace()
     sys.settrace(None)
     # Python uses the memory of small objects again without asking for it, so leave it none of those.
-    held = [[2**40 + i, (i, i), [i]] for i in range(300)]
+    held = [[2**40 + i, (i, i), [i], {i: i}] for i in range(300)]
     testcapi.set_nomemory(allocation, allocation + 1)
     try:
         run()

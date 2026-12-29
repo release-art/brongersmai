@@ -31,7 +31,21 @@ pub fn py.internal.refuse<T>(p: Parts) -> T fails { Mismatch } { fail Mismatch.T
 /// What `T` wants.
 pub fn py.internal.want<T: FromPy>() -> Want { T.want() }
 
-/// The same, for a part of a [[Want]].
+/// What an enum `T` wants, which can be read in these ways.
+pub fn py.internal.any<T: FromPy>(ways: Vec<Want>) -> Want {
+    .Any(ways.clone(), { v => fits<T>(v) })
+}
+
+priv fn fits<T: FromPy>(v: Val) -> bool {
+    try {
+        let _ = T.from_val(v.clone())?
+        true
+    } catch {
+        Mismatch.Type(_) | Mismatch.Range(_) | Mismatch.Value(_) | Mismatch.Inside(_, _) => false
+    }
+}
+
+/// The same as `want`, for a part of a [[Want]].
 pub fn py.internal.lazily<T: FromPy>() -> fn() -> Want { { => T.want() } }
 
 pub fn py.internal.val<T: IntoPy>(move v: T) -> Val { T.into_val(move v) }
@@ -44,8 +58,8 @@ priv fn python_name(f: std.meta.Field) -> str fails { std.meta.Refused } {
 }
 
 @budget(max_steps: 5000000)
-pub fn derive_from_py(s: std.meta.Schema) -> std.meta.DerivePlan {
-    try { from_py_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+pub fn derive_from(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { from_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
 }
 
 /// A [[Want]] for named fields, as attributes or as a dict's keys.
@@ -100,7 +114,7 @@ priv fn taken(
     out
 }
 
-priv fn from_py_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+priv fn from_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let std.meta.DefInfo { name, shape, .. } = std.meta.def_info(s, s.target)
     let b = std.meta.builder(s)
     let part = std.meta.declared_use(s, "py.Parts")?
@@ -131,7 +145,8 @@ priv fn from_py_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
             let ways: std.meta.Expr = quote { [..$wants] }
             let refuse = std.meta.declared_use(s, "py.internal.refuse")?
             let self_t = std.meta.push_ty(mut b, .Named { def: s.target, args: [] })
-            (want_of(mut b, s, "Any", [ways])?, quote { $refuse::<$self_t>($parts)? })
+            let any = std.meta.declared_use(s, "py.internal.any")?
+            (quote { $any::<$self_t>($ways) }, quote { $refuse::<$self_t>($parts)? })
         }
         _ => fail refusal("", "`@derive(py.FromPy)` needs a `struct` or an `enum`")
     }
@@ -215,11 +230,11 @@ priv fn variant_attempt(
 }
 
 @budget(max_steps: 5000000)
-pub fn derive_into_py(s: std.meta.Schema) -> std.meta.DerivePlan {
-    try { into_py_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+pub fn derive_into(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { into_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
 }
 
-priv fn into_py_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+priv fn into_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let b = std.meta.builder(s)
     let v = std.meta.param(mut b, 0)
     let arms: Vec<std.meta.MatchArm> = []

@@ -1,7 +1,7 @@
 # brongersmai
 
-Write Python extension modules in [Blood](https://github.com/anomalyco/blood). Functions work; classes, containers and
-ready-made wheels are still to come. [PLAN.md](PLAN.md) says what is planned, and why it is built this way.
+Write Python extension modules in [Blood](https://github.com/anomalyco/blood). Functions and Python objects work; classes
+and ready-made wheels are still to come. [PLAN.md](PLAN.md) says what is planned, and why it is built this way.
 
 Works on macOS arm64 and Linux with Python 3.11 or later and Blood 0.0.26.
 
@@ -35,10 +35,12 @@ setup(
 
 With `blood` on the path, `pip install .` builds and installs it.
 
-- **Types.** All of Blood's integers up to 64 bits, `f32`, `f64`, `bool`, `str`, `std.bytes.Bytes`, `Option` and `()`.
-  A number that doesn't fit is an `OverflowError`. Your own types work once they implement `py.FromPy` and `py.IntoPy`.
+- **Types.** All of Blood's integers up to 64 bits, `f32`, `f64`, `bool`, `str`, `std.bytes.Bytes`, `Option`, `()`, `Vec`,
+  `Set`, `Map`, `Box` and tuples of up to 6. A `Vec` takes any sequence. A number that doesn't fit is an `OverflowError`.
+  [Your own types](#your-own-types) work too.
 - **Parameters.** `@py.Module(..)` on a parameter takes `default` (Python source, such as `"None"`),
-  `positional_only: true` and `keyword_only: true`.
+  `positional_only: true` and `keyword_only: true`. `args: true` makes a `Vec` take all other arguments, like `*args`,
+  and `kwargs: true` makes a `Map` take the other keyword arguments, like `**kwargs`.
 - **Errors.** Each type in `fails { .. }` becomes an exception class in the module, with `Show` as its message. The class
   derives from `Exception`, or from the built-in named by `@py.Module(base: "ValueError")` on the type.
 - **The GIL.** `@py.Detach` on an operation runs it with the GIL released.
@@ -49,6 +51,46 @@ With `blood` on the path, `pip install .` builds and installs it.
 **Crashes leak.** A crash in Blood code, such as reading outside an array, raises the module's `BloodTrap` and Python goes on.
 But the memory that the call had allocated is never freed. Treat a `BloodTrap` as a bug to fix, and use `fails` for errors
 you expect. Like `KeyboardInterrupt`, it isn't an `Exception`, so `except Exception` lets it through.
+
+### Your own types
+
+`@derive(py.FromPy)` and `@derive(py.IntoPy)` convert your structs and enums. Their fields need the same.
+
+```blood
+@derive(py.FromPy, py.IntoPy)
+pub enum Shape {
+    Empty,                               // "Empty"
+    Size(f64, f64),                      // (1.0, 2.0)
+    Circle { center: Point, radius: f64 }, // an object with these attributes; a dict when returned
+}
+```
+
+- **A struct** is read from an object's attributes, and becomes a dict. `@py.FromPy(keys: true)` on it reads a dict instead.
+- **An enum** takes the first variant that fits. A variant with one unnamed field is that field's value.
+- **Names.** `@py.FromPy(name: "class")` on a field gives its name in Python, and `@py.IntoPy(name: "class")` likewise.
+- **By hand.** Implement `py.FromPy` and `py.IntoPy`, which convert from and to a `py.Val`.
+
+### Python objects
+
+`py.Object` is any Python object. A layer that uses one says `needs { py.Python }`, and `fails { py.Raised }` lets an
+exception through to the caller.
+
+```blood
+fn total(prices: py.Object) -> f64 fails { py.Raised } {
+    let sum: f64 = 0.0
+    let items = prices.method("values", ())?.iter()?
+    while items.next()? is .Some(item) { sum = sum + py.frame { => item.attribute("amount")?.to<f64>()? }? }
+    sum
+}
+```
+
+- **Use it** with `attribute`, `at` (`o[key]`), `call`, `method`, `iter`, `len`, `text`, and `to`, which converts it.
+  `py.Object.of(value)` makes one.
+- **Get to Python** with `py.import_module("os.path")`, `py.builtin("len")` and `py.eval("a + 1", names)`.
+- **Exceptions.** `fail py.error("ValueError", "too long")` raises one. In a `catch`, `py.caught()` is the exception.
+- **Lifetime.** Objects are released when the call from Python returns. In a long loop, `py.frame { => .. }` releases
+  those made inside it. `keep` makes an object outlive the call, until you `release` it. Using an object too late is a
+  `ReferenceError`, never a crash.
 
 ## Tools for Blood
 

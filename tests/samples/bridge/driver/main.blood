@@ -68,6 +68,7 @@ priv fn data(shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>) -> std.meta
         "py.Parts",
         "py.Val",
         "py.internal.want",
+        "py.internal.any",
         "py.internal.lazily",
         "py.internal.parts",
         "py.internal.inner",
@@ -125,8 +126,8 @@ priv fn convert(what: str, shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg
     needs { std.sys.Stdio }
     fails { std.sys.IoError } {
     let s = data(shape, attrs)
-    show("$what from Python", py.derive_from_py(s))?
-    show("$what into Python", py.derive_into_py(s))?
+    show("$what from Python", py.derive_from(s))?
+    show("$what into Python", py.derive_into(s))?
 }
 
 priv fn show(what: str, plan: std.meta.DerivePlan) needs { std.sys.Stdio } fails { std.sys.IoError } {
