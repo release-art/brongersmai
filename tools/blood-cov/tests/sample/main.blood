@@ -16,9 +16,13 @@ layer Shout.Live: Shout {
 
 fn describe(n: u64) -> str {
     if n > MANY {
-        return "many"
+        return same("many")
     }
-    "few"
+    "few ${same(n)}"
+}
+
+fn same<T: std.Clone>(x: T) -> T {
+    x.clone()
 }
 
 fn never_called() -> str {
