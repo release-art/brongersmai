@@ -77,15 +77,22 @@ pub service NumberMethods {
     fn __add__(this: Number, other: Number) -> Number
     fn __radd__(this: Number, other: i64) -> Number
     fn __iadd__(mut this: Number, other: Number)
+    fn __sub__(this: Number, other: py.Object) -> Number fails { py.Raised }
+    fn lend(this: Number, callback: py.Object) fails { py.Raised }
     fn __eq__(this: Number, other: Number) -> bool
     fn __hash__(this: Number) -> i64
 }
 
-pub layer NumberMethods.Live: NumberMethods {
+pub layer NumberMethods.Live: NumberMethods needs { py.Python } {
     fn __new__(value: i64) -> Number { Number { value } }
     fn __add__(this: Number, other: Number) -> Number { Number { value: this.value + other.value } }
     fn __radd__(this: Number, other: i64) -> Number { Number { value: this.value + other } }
     fn __iadd__(mut this: Number, other: Number) { this.value = this.value + other.value }
+    fn __sub__(this: Number, other: py.Object) -> Number fails { py.Raised } {
+        let by: i64 = try { other.to()? } catch { py.Raised {} => fail py.error("ValueError", "not a number") }
+        Number { value: this.value - by }
+    }
+    fn lend(this: Number, callback: py.Object) fails { py.Raised } { let _ = callback.call(())? }
     fn __eq__(this: Number, other: Number) -> bool { this.value == other.value }
     fn __hash__(this: Number) -> i64 { this.value }
 }

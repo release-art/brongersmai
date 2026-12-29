@@ -87,7 +87,6 @@ priv fn class_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
             name.clone(),
             info.doc.trim(),
             std.meta.attr_str(attrs, "base", "object")?,
-            "blood",
         ],
     )
     if std.meta.attr_bool(attrs, "dict")? { put(mut head, ["__dict__"]) }

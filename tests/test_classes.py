@@ -261,6 +261,26 @@ def test_operators_work_both_ways_round(sink: ModuleType) -> None:
     assert sink.Number.__add__("two", three) is NotImplemented
 
 
+def test_an_operator_hides_no_other_error_than_an_argument_that_does_not_fit(sink: ModuleType) -> None:
+    three = sink.Number(3)
+    assert (three - 1).value == 2
+    with pytest.raises(ValueError, match="not a number"):
+        three - "one"
+    with pytest.raises(RuntimeError, match="argument 'other': already borrowed"):
+        three.lend(lambda: sink.Number(1) + three)
+
+
+def test_an_instance_cannot_change_to_a_class_with_other_values(sink: ModuleType) -> None:
+    class Mine(sink.Number):
+        pass
+
+    number: Any = sink.Number(3)
+    for other in (sink.Animal, sink.Wrapping, Mine):
+        with pytest.raises(TypeError, match="__class__ assignment"):
+            number.__class__ = other
+    assert number.value == 3
+
+
 def test_comparisons_and_hashes(sink: ModuleType) -> None:
     assert sink.Number(1) == sink.Number(1)
     assert sink.Number(1) != sink.Number(2)

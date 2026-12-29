@@ -35,7 +35,7 @@ typedef struct {
     uint64_t unit;       // of its operations
     uint64_t table;      // where Blood has the values
     PyObject *type;      // the class
-    PyObject *slot;      // its descriptor of the instances' slot
+    PyObject *slot;      // the descriptor of the instances' slot, or at first its name
     PyObject *variants;  // of an enum: its constants, or a subclass for each if any has fields
     newfunc allocate;    // the one of the built-in type that it derives from
     const char *path;    // the full name of its Blood type
@@ -82,7 +82,7 @@ typedef struct Frame {
     const Function *function;
     PyThreadState *released;  // set while the GIL is released
     bool misused;             // Python was used while the GIL was released
-    bool refused;             // an argument was of the wrong type
+    bool refused;             // the error is that an argument doesn't fit
     Error error;
     uint64_t generation;  // of the references it gets next
     size_t used, room;
@@ -101,6 +101,7 @@ static uint64_t next_generation(void) {
 static void keep_error(void) {
     Error old = top->error;
     PyErr_Fetch(&top->error.type, &top->error.value, &top->error.trace);
+    top->refused = false;
     Py_XDECREF(old.type);
     Py_XDECREF(old.value);
     Py_XDECREF(old.trace);
@@ -403,7 +404,6 @@ void bpy_refuse(uint64_t handle, uint32_t why, const char *text, size_t size) {
         PyExc_TypeError, PyExc_OverflowError, PyExc_ValueError, PyExc_TypeError, PyExc_RuntimeError
     };
     size_t index = index_of(handle);
-    top->refused = index < top->function->count;
     PyObject *place = index < top->function->count
                           ? PyUnicode_FromFormat("argument '%U': ", top->function->parameters[index].name)
                           : PyUnicode_FromString("");
@@ -418,6 +418,8 @@ void bpy_refuse(uint64_t handle, uint32_t why, const char *text, size_t size) {
     Py_XDECREF(type);
     Py_XDECREF(reason);
     keep_error();
+    // Neither a value in use nor a lack of memory says that an operator can't take this argument.
+    top->refused = index < top->function->count && why != 4 && top->error.type == errors[why];
 }
 
 // Fail the call with the exception class made for the operation's error number `index`.
@@ -1152,8 +1154,8 @@ static bool start_module(Building *building, PyObject *extension, const char **s
     return building->made;
 }
 
-// Start a class, from its slots on in the spec. A variant has the names of its fields there instead.
-static bool start_members(Building *building, const char *name, const char *doc, const char **spec) {
+// Start a class, with this slot and those in the spec. A variant has no slot, and the names of its fields there instead.
+static bool start_members(Building *building, const char *name, const char *doc, PyObject *slot, const char **spec) {
     building->class_name = name;
     building->class_doc = doc;
     building->signature = NULL;
@@ -1162,7 +1164,8 @@ static bool start_members(Building *building, const char *name, const char *doc,
     PyObject *slots = building->constants ? PyList_New(0) : NULL;
     PyObject *names = slots && building->variant ? PyList_New(0) : Py_XNewRef(slots);
     bool good = names && PyDict_SetItemString(building->members, "__module__", building->name) == 0
-                && PyDict_SetItemString(building->members, "__slots__", slots) == 0;
+                && PyDict_SetItemString(building->members, "__slots__", slots) == 0
+                && (!slot || PyList_Append(slots, slot) == 0);
     for (const char *field; good && *(field = next(spec));) {
         PyObject *text = PyUnicode_FromString(field);
         good = text && PyList_Append(names, text) == 0;
@@ -1190,13 +1193,15 @@ static bool start_class(Building *building, uint64_t unit, const char **spec) {
     class->path_size = strlen(path);
     class->spec = Py_NewRef(building->spec);
     class->variants = PyList_New(0);
-    if (!class->variants || PyDict_SetItemString(building->classes, path, building->holder) < 0) return false;
+    // No other class has a slot of this name, so Python refuses to change an instance's `__class__` to another one.
+    class->slot = class->variants ? PyUnicode_FromFormat("blood%p", (void *)class) : NULL;
+    if (!class->slot || PyDict_SetItemString(building->classes, path, building->holder) < 0) return false;
     building->base = PyObject_GetAttrString(building->module, base);
     if (!building->base && PyErr_ExceptionMatches(PyExc_AttributeError)) {
         PyErr_Clear();
         building->base = attribute("builtins", base);
     }
-    return building->base && start_members(building, name, doc, spec);
+    return building->base && start_members(building, name, doc, class->slot, spec);
 }
 
 // Each class's table, by its unit. Every import shares them, as Blood can't have many. The build counts the units.
@@ -1204,8 +1209,11 @@ static uint64_t tables[BRONGERSMAI_UNITS];
 
 // Take the slot for the value away from the class, so that only the shim has it.
 static bool take_slot(Class *class) {
-    class->slot = PyObject_GetAttrString(class->type, "blood");
-    if (!class->slot || PyObject_SetAttrString(class->type, "blood", NULL) < 0) return false;
+    PyObject *name = class->slot;
+    class->slot = PyObject_GetAttr(class->type, name);
+    bool good = class->slot && PyObject_SetAttr(class->type, name, NULL) == 0;
+    Py_DECREF(name);
+    if (!good) return false;
     if (PyObject_SetAttrString(class->type, "__slots__", NULL) < 0) return false;  // or copying would seem to work
     PyTypeObject *base = (PyTypeObject *)class->type;
     while (PyType_GetFlags(base) & Py_TPFLAGS_HEAPTYPE) base = PyType_GetSlot(base, Py_tp_base);
@@ -1266,7 +1274,7 @@ static bool start_variant(Building *building, const char **spec) {
     const char *name = next(spec), *doc = next(spec);
     building->variant = true;
     building->base = Py_NewRef(((Class *)PyModule_GetState(building->holder))->type);
-    return start_members(building, name, doc, spec);
+    return start_members(building, name, doc, NULL, spec);
 }
 
 static bool fill(Building *building, PyObject *extension) {
