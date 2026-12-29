@@ -1,0 +1,46 @@
+/// Every rule but those for file names, broken. A comment says which rules its line breaks.
+namespace shop.cart
+
+pub const maxLines: u64 = 100 // constant-case
+
+pub enum version { // type-case
+    first_one // type-case
+    Paid { At: u64 } // field-case
+    Under_Score // type-case
+    V1_ // type-case
+}
+
+pub struct Order_Line { // type-case
+
+    pub Sku: str // field-case
+}
+
+pub trait priced { fn getPrice(x: Self) -> u64 } // type-case function-case
+
+pub service prices { // type-case
+    fn get_price() -> u64 // getter
+}
+
+pub layer Fixed_Prices: prices { // type-case
+    fn get_price() -> u64 { 3 } // getter
+}
+
+pub bundle quiet = { Fixed_Prices } // type-case
+
+type percent = u64 where self <= 100 // type-case
+
+pub fn Total() -> u64 { 0 } // function-case
+
+pub fn parse_cart_row(row: str) -> u64 { 0 } // repeated-namespace
+
+pub fn shop.cart.cart_new() -> u64 { 0 } // repeated-namespace
+
+pub const CART_SIZE: u64 = 4 // repeated-namespace
+
+pub fn get_total() -> u64 { 0 } // getter
+
+test "total" { assert true } // test-title
+
+namespace shop.till
+
+pub fn open_till() -> u64 { 0 } // repeated-namespace

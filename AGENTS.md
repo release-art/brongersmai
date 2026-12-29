@@ -25,11 +25,11 @@ All coding runs with **ponytail at full**, enabled in `.claude/settings.json`. D
 - While a feature is being built, run lint and only the related tests (`pdm run pytest --no-cov <files>`). It isn't finished until both gates pass in full (`.github/workflows/ci.yml`):
 
   ```bash
-  pdm run lint   # ruff check and format check, pyright strict
+  pdm run lint   # ruff check and format check, pyright strict, blood lint, blood-style
   pdm run test   # pytest in parallel; 100% line and branch coverage
   ```
 
-  The tests need the pinned Blood compiler, which `bin/get-blood.sh` puts in `.blood/`, and lldb. `pdm run autoformat` fixes formatting.
+  Both need the pinned Blood compiler and source, which `bin/get-blood.sh` puts in `.blood/`, and the tests need lldb. `pdm run autoformat` fixes formatting.
 - No warnings. Deprecations and other warnings are fixed, not tolerated: pytest turns every warning into an error, and pyright reports deprecated APIs as errors. A warning from a dependency we can't fix gets a targeted filter for that message only, with a comment saying why and when to remove it.
 - The same holds for the C shim and the Blood sources: C compiles with `-Wall -Wextra -Werror` in our tests and CI, and `blood lint` fails on warnings. Blood names and layout follow [Blood's style guide](https://github.com/anomalyco/blood/blob/dev/docs/style.md). `-Werror` stays out of the flags users build with, or a newer compiler's new warning would break their install.
 - 100% coverage applies to Python, C and Blood, wherever reasonably possible. **Any exception is the maintainer's decision: ask first, with an estimate of the effort to reach 100% and the trade-offs.** Agreed exceptions are listed in [PLAN.md](PLAN.md#quality-gates).

@@ -1,0 +1,7 @@
+/// `blood-style`: naming checks for Blood code. It builds only inside a checkout of Blood, as `apps/blood-style`.
+Package {
+    name: "blood-style"
+    src: "."
+    entry: "blood_style.main"
+    deps: [Dep { name: "blood", caps: [.Net] }]
+}
