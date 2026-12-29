@@ -1,0 +1,212 @@
+# brongersmai: feasibility and plan
+
+Python bindings for [Blood](https://github.com/anomalyco/blood), aiming at feature parity with PyO3.
+
+Assessed 2026-12-29 against Blood `dev` at `44b0126` (latest release v0.0.26) and PyO3 0.30.1.
+**Evidence level: Phase 0 spike completed** with the v0.0.26 compiler on macOS arm64 and Linux arm64.
+Phases 1 to 5 are still estimates.
+
+## Verdict
+
+**Go. Feasible, with a different internal design from PyO3.** Blood already has the hard part: a C ABI
+library mode with a generated header, and a guard that turns a crash in Blood code into an error
+return instead of killing the host process. No compiler changes appear to be needed.
+
+Three PyO3 features cannot match (see the parity table), and calls in the spike cost about 15 to 80 ns
+more than PyO3's. The largest risk is not technical fit but churn: Blood is pre-alpha, promises no compatibility before 1.0, and shipped eight releases
+between 22 and 28 December 2026. v0.0.24 and v0.0.26 both had long lists of breaking changes.
+
+"Parity" here means PyO3 itself plus what `maturin` does for packaging. It excludes PyO3's optional
+integrations with third-party Rust crates (`chrono`, `serde`, `uuid`, ...) and `rust-numpy`.
+
+## Phase 0 results
+
+A 440-line throwaway extension: C shim, bridge package, module derive, one class.
+
+| Check | Result | Detail |
+|---|---|---|
+| 1. Static library links and imports | Pass | One `abi3` binary ran on Python 3.11, 3.12, 3.13, 3.14 and 3.15 (macOS). Linux arm64 linked with gcc and ran on 3.14 |
+| 2. Traps become exceptions | Pass, with a leak | Process survives, references balance, the GIL is restored if a detached call traps. **Heap memory the call owned is leaked** |
+| 3. Third-party derive on a `service` | Pass | Keyword arguments, signature, docstring and typed errors all came from the derive |
+| 4. 200,000 live instances | Pass | About 50 MiB; no growth over 2 million create/destroy cycles |
+| 5. No-op call within 2x of PyO3 | **Fail, narrowly** | 2.3x. See below |
+| 6. Bridge sources from `site-packages` | Pass, by copying | Blood refuses members outside the workspace and symlinks, so the build must copy them in |
+
+Also confirmed: two Blood extensions coexist in one process, a wheel installs on 3.11, 3.12 and 3.15,
+and a normal `cdylib` build fails on the unresolved Python symbols as predicted.
+
+Best-of-15 timings on macOS arm64, Python 3.11, PyO3 0.30.1 with `abi3-py311`:
+
+| Call | Blood | PyO3 | Ratio |
+|---|---|---|---|
+| `zero()` | 30 ns | 13 ns | 2.3 |
+| `greet(str)` | 77 ns | 59 ns | 1.3 |
+| `count(str, int)` | 134 ns | 57 ns | 2.3 |
+| `Counter(1)` | 116 ns | 76 ns | 1.5 |
+| `Counter.inc()` | 63 ns | 13 ns | 5.0 |
+
+Measured without Python, entering Blood costs about 15 ns, which is most of the no-op gap and comes
+with the trap guard. A method call adds about 35 ns for taking the instance out of the table and
+putting it back; Blood has a cheaper cached-key API that Phase 3 should try. This matters only for very
+small functions called in tight loops.
+
+Not covered: Linux x86-64 (the archive builds, but was not linked or run), setuptools driving the
+Linux link (gcc was called by hand), and free-threaded Python.
+
+## What Blood gives us
+
+| Need | Blood today | Source |
+|---|---|---|
+| C-callable library | `--emit cdylib` / `staticlib`, `--emit-header` | `docs/guide/ffi.md` |
+| Panic safety | Each `@export` catches traps, returns 0, records code and message. Never unwinds foreign frames | `compiler/llvm/ffi/cdylib_embed.blood` |
+| Calls from foreign threads | Per-thread memory is adopted on first use and freed on thread exit | same |
+| Safe to `dlopen` | Libraries use the general TLS model and skip crash signal handlers | `compiler/llvm/runtime/sigs.blood`, `llvm_crash_unwind.blood` |
+| Several extensions in one process | `--rt-prefix` renames runtime hooks | `docs/guide/ffi.md` |
+| `#[pyfunction]`-style codegen | Packages can define derives; `http.Api` already turns a `service` into a router, client and contract | `std/meta.blood`, `pkg/http/app/api.blood` |
+| Typed errors | A function's `fails { E }` list is visible to a derive | `std/meta.blood` (`FnSig`) |
+
+## What gets in the way
+
+1. **Python symbols can't be left unresolved in a `cdylib`.** An extension module leaves `Py*`
+   symbols for the interpreter to supply. Blood links Linux cdylibs with `--no-undefined`, passes no
+   `dynamic_lookup` on macOS, and its manifest allowlist refuses the flags that would change this
+   (`compiler/drive_core/link_policy.blood`, `workspace/manifest/parse.blood`).
+   *Way round:* emit a `staticlib` and let Python's own build tools do the final link.
+2. **No user-defined destructors.** There is no equivalent of `Drop`, so handles can't release
+   Python references by themselves. Traps also skip `defer`, so manual cleanup would leak.
+   *Way round:* the C side owns every reference (see Design).
+3. **A derive can't emit `@export`.** Emitted functions have no export attribute.
+   *Way round:* the derive emits one dispatch function; a generated 10-line file exports it.
+4. **Derives can't see function parameter defaults.** `ParamSig` has no default field.
+   *Way round:* an attribute on the parameter, `@py.Module(default: "1")`. Tested. Values are strings.
+5. **Downloaded packages can't use `std.Unsafe`,** even with `allow_ffi`. Workspace members can.
+   *Way round:* ship the Blood sources in the Python package and copy them into the workspace at build
+   time. Tested.
+   This also lets the bridge avoid raw pointers almost entirely.
+6. **`std.hot`, the standard way to keep state between calls, holds at most 65,536 live handles per
+   library.** One handle per Python object would cap a program at about 65k instances.
+   *Way round:* one handle per class, holding a `SlotMap` of instances. Tested.
+7. **Trait methods must be pure,** so a conversion trait can't touch Python. Found in the spike.
+   *Way round:* traits convert to and from a plain `py.Val`; only the bridge talks to Python. Blood's
+   own `sql` package works this way. Containers pay for an intermediate copy.
+8. **Closures inherit the caller's permissions.** A `detach { ... }` block that calls Python compiles
+   without complaint. Found in the spike.
+   *Way round:* mark GIL release on the function, where the compiler does check it, and have the shim
+   refuse Python calls while detached.
+
+## Design
+
+```
+Python  ->  shim.c (stable ABI, compiled by setuptools)
+                |  one exported dispatch function: (op, args) -> result
+                v
+            Blood staticlib:  generated glue -> @derive(py.Module) dispatch -> user code
+                |  extern service calls: bpy_*
+                v
+            shim.c again  ->  Python C API
+```
+
+User code (compiled in the spike, apart from the elided body):
+
+```blood
+/// Text helpers.
+@derive(py.Module)
+service Text {
+    /// Count words in `s`.
+    fn count(s: str, @py.Module(default: "1") min_len: i64) -> i64 fails { TooLong }
+}
+layer Text.Live: Text { fn count(s: str, min_len: i64) -> i64 fails { TooLong } { ... } }
+```
+
+- **All `Python.h` use lives in `shim.c`.** setuptools compiles it, so Python's include path never
+  meets Blood's flag allowlist, and Blood sees only opaque `u64` handles.
+- **References are scoped to the call.** Every new reference handed to Blood goes in a per-call table
+  in the shim, released when the call returns, including after a trap. This is JNI's local-reference
+  model. Handles carry a generation, so a stale one is an error, not a use-after-free. Long loops use
+  `py.frame { ... }`; references that must outlive the call are explicit.
+- **The GIL is an effect.** Code touching Python declares `needs { py.Python }`, the role of PyO3's
+  `Python<'py>` token. A function without it can run with the GIL released, and the compiler checks
+  that. The check does not extend to closures (blocker 8). The shim restores the GIL if a detached call
+  traps.
+- **Objects.** The Python object stores a slot number. A method takes the value out of the `SlotMap`
+  and puts it back after, so re-entry raises "already borrowed", like PyO3's runtime borrow check.
+  Python references held by an instance live in the C object, so the shim alone handles cyclic GC.
+- **Packaging.** A small setuptools `build_ext` subclass copies in the bridge sources, runs `blood build --emit staticlib` and passes
+  the archive as `extra_objects`. setuptools then supplies link flags, file naming, stable-ABI tags
+  and wheels, and `cibuildwheel` works on top. No `maturin` equivalent is needed.
+
+### Defaults chosen
+
+- **Python 3.11+, stable ABI.** 3.11 is the first version whose stable ABI includes the buffer protocol.
+  One wheel per platform.
+- **macOS arm64, Linux x86-64 and arm64.** These are the targets with both a release compiler and
+  `staticlib`. Wheels build with `BLOOD_CPU=generic`; Blood otherwise assumes recent CPUs.
+- **Wheels need macOS 15+ or glibc 2.27+.** These are Blood's own minimums.
+- **Apache-2.0.** Blood is MIT and its runtime is linked into every extension, so wheels must carry its
+  licence and third-party notices (Phase 4).
+- **Blood pinned to one exact version,** upgraded deliberately.
+
+## Parity with PyO3
+
+**Direct** = same capability. **Different** = same outcome, other shape. **Gap** = not matched.
+
+| PyO3 feature | Status | Notes | Phase |
+|---|---|---|---|
+| Modules, submodules | Direct | Derive on `service` | 1 |
+| Functions, signatures, keyword args, docs | Direct | Defaults through a parameter attribute | 1 |
+| Scalar, string, bytes, `Option` conversions | Direct | Strings and bytes copied | 1 |
+| Errors to exceptions | Direct | `fails` list gives a checked mapping | 1 |
+| Panics to exceptions | Direct | Trap message becomes `BloodTrap` | 1 |
+| Releasing the GIL | Different | Per function, not per block | 1 |
+| List, dict, tuple, set, struct, enum conversions | Direct | | 2 |
+| Custom conversion traits | Different | Pure traits through `py.Val` | 2 |
+| Calling Python, imports, `eval` | Direct | Through `extern service` | 2 |
+| Smart pointers (`Bound`, `Py<T>`) | Different | Call-scoped handles; explicit release if kept | 2 |
+| Classes, constructors, properties, static and class methods | Different | Methods come from a `service`, not an `impl` block | 3 |
+| Operators and protocols (`__add__`, `__iter__`, ...) | Direct | Slot table in the shim | 3 |
+| Cyclic GC, weakrefs, `__dict__` | Direct | Shim only | 3 |
+| Inheriting from Blood classes and builtins | Different | No Blood type inheritance; base value is a field | 3 |
+| Generated type stubs | Direct | Derive already has names, types and docs | 4 |
+| Wheels, stable ABI, editable installs | Direct | setuptools | 4 |
+| Logging bridge | Direct | Layer for `std.log` | 5 |
+| Buffer protocol, zero-copy views | Different | Needs `std.Unsafe` in the bridge | 5 |
+| Embedding Python in a Blood program | Different | Library-path rules limit where `libpython` can live | 5 |
+| Free-threaded Python | Different | Needs shareable values and per-class locking | 5 |
+| `async fn` | Gap | Blood has no async functions. Blocking calls can be awaited through a thread | 5 |
+| Windows | Gap | Blood support is experimental, with no `staticlib` | later |
+| macOS x86-64 | Gap | No release compiler, no `staticlib` | not planned |
+
+Totals: 12 direct, 8 different, 3 gaps.
+
+## Phases
+
+Sizes are rough guesses.
+
+**0. Spike. Done.** Results above.
+
+**1. Functions (about 1,500 lines).** Modules, signatures, scalars, strings, errors, traps, GIL release.
+*Done when* the word-count example installs with `pip install .` and passes under a debug Python build.
+
+**2. Python objects (about 1,000 lines).** Containers, conversion traits, calling Python.
+*Done when* a loop creating 10 million temporaries inside `py.frame` holds steady memory.
+
+**3. Classes (about 1,200 lines).** Fields, methods, protocols, GC, subclassing.
+*Done when* PyO3's guide examples for classes have working equivalents.
+
+**4. Distribution (about 400 lines).** Type stubs, CI wheels, project template.
+*Done when* a wheel built in CI imports on a clean machine without Blood.
+
+**5. Long tail, on demand.** Buffers and NumPy, free-threading, embedding, async, logging. Build each
+when something needs it.
+
+## Risks
+
+| Risk | Likelihood | Response |
+|---|---|---|
+| Blood releases break the bridge | Near certain | Exact pin; run CI against new releases before moving; use `blood rewrite` |
+| Unsound compiler: its ownership checker "still accepts some unsafe programs" | Likely at some point | Keep raw pointers in C; run tests with sanitizers |
+| A trap leaks the heap memory its call owned | Confirmed | 100,000 traps holding 8 kB each leaked about 780 MiB. Treat traps as bugs, not control flow; use `fails` for expected errors |
+| Upstream won't take patches (outside pull requests are closed) | Certain | The design needs none; file issues for blockers 1, 3, 4 and the trap leak |
+| Upstream builds its own bridge | Possible | Ask in an issue before Phase 1 |
+
+Blood itself says not to use it in production. The same applies to anything built on this bridge.
