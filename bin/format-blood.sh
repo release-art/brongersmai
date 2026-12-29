@@ -5,4 +5,4 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 bin/build-blood-style.sh
-.blood/blood-style format "$@" tools/blood-style/*.blood tools/blood-cov
+.blood/blood-style format "$@" tools/blood-style/*.blood tools/blood-cov src tests examples

@@ -1,0 +1,37 @@
+namespace word_count
+
+/// The least length can't be negative.
+@derive(Show, Copy)
+@py.Module(base: "ValueError")
+pub struct NegativeLength { min_length: i64 }
+
+/// Count words.
+@derive(py.Module)
+pub service Text {
+    /// Count the words in `text` of at least `min_length` characters.
+    @py.Detach
+    fn count(text: str, @py.Module(default: "1") min_length: i64) -> u64 fails { NegativeLength }
+
+    /// The first of the longest words in `text`, or None if it has no words.
+    fn longest(text: str) -> Option<str>
+}
+
+pub layer Text.Live: Text {
+    fn count(text: str, min_length: i64) -> u64 fails { NegativeLength } {
+        if min_length < 0 { fail NegativeLength { min_length } }
+        let words: u64 = 0
+        for word in text.split_whitespace() { if word.char_count() >= min_length.to_u64() { words += 1 } }
+        words
+    }
+    fn longest(text: str) -> Option<str> {
+        let best: Option<str> = .None
+        let most: u64 = 0
+        for word in text.split_whitespace() {
+            if word.char_count() > most {
+                most = word.char_count()
+                best = .Some(word.clone())
+            }
+        }
+        best
+    }
+}

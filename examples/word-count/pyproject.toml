@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=80", "brongersmai"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "word-count"
+version = "0.1.0"
+description = "Count words, in Blood"
+requires-python = ">=3.11"
+
+[tool.setuptools]
+packages = []
+
+# One wheel for Python 3.11 and every later version.
+[tool.distutils.bdist_wheel]
+py-limited-api = "cp311"
