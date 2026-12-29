@@ -271,7 +271,7 @@ priv fn Page.has_items(page: Page, open: u64) -> bool {
 }
 
 priv fn Page.lay_bracket(mut page: Page, open: u64) {
-    if page.split[open] || is_empty(page.s, open) || !page.must_split(open) { return }
+    if page.split[open] || !page.must_split(open) { return }
     let at = open
     loop {
         if page.s.partner[at] > at + 1 { page.split[at] = true }
@@ -282,7 +282,7 @@ priv fn Page.lay_bracket(mut page: Page, open: u64) {
 
 priv fn Page.must_split(page: Page, open: u64) -> bool {
     if page.s.whole[open] || page.hugs(open) { return false }
-    if page.holds_line_end(open) { return true }
+    if page.line_ends_in(open) > 0 { return true }
     // `if a` of several lines, and then its block.
     if is_punct(page.s, open, .LBrace) && open == page.last_broken + 1 { return true }
     let end = page.s.partner[open]
@@ -296,13 +296,11 @@ priv fn Page.line_ends_in(page: Page, open: u64) -> u64 {
     page.gaps[page.s.partner[open]].line_ends - page.gaps[open].line_ends
 }
 
-priv fn Page.holds_line_end(page: Page, open: u64) -> bool { page.line_ends_in(open) > 0 }
-
 /// Only the braces that end the bracket need several lines, as in `f(a, { x => ...`, so they alone get them.
 priv fn Page.hugs(page: Page, open: u64) -> bool {
     let brace = page.last_brace(page.s.partner[open] - 1)
     if is_punct(page.s, open, .LBrace) || brace == OUTSIDE { return false }
-    if page.holds_line_end(open) {
+    if page.line_ends_in(open) > 0 {
         if page.line_ends_in(brace) != page.line_ends_in(open) { return false }
     } else if page.has_items(open) {
         return false
