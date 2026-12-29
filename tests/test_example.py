@@ -7,13 +7,12 @@ import sys
 import sysconfig
 from pathlib import Path
 
-import pytest
-
 from tests.conftest import ROOT
 
+BLOOD_LICENCES = "LICENSE", "UNICODE-LICENSE.txt", "THIRD-PARTY-NOTICES.md"
 
-@pytest.mark.usefixtures("blood")
-def test_the_word_count_example_installs_with_pip_and_passes_its_tests(tmp_path: Path) -> None:
+
+def test_the_word_count_example_installs_with_pip_and_passes_its_tests(blood: Path, tmp_path: Path) -> None:
     example, environment = tmp_path / "example", tmp_path / "environment"
     shutil.copytree(ROOT / "examples/word-count", example)
 
@@ -29,3 +28,8 @@ def test_the_word_count_example_installs_with_pip_and_passes_its_tests(tmp_path:
     python(*install, ROOT)
     python(*install, ".")
     python("-m", "pytest", "--import-mode=importlib", "-p", "no:cacheprovider", "-c", os.devnull, "tests")
+    for name in ("word_count.abi3.so", "word_count/__init__.pyi", "word_count/py.typed"):
+        assert (installed / name).is_file()
+    licences = (installed / "word_count/THIRD-PARTY-LICENSES.txt").read_text()
+    for part in (ROOT / "LICENSE", *(blood.parent / name for name in BLOOD_LICENCES)):
+        assert part.read_text() in licences

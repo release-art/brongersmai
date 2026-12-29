@@ -1,13 +1,25 @@
 # brongersmai
 
-Write Python extension modules in [Blood](https://github.com/anomalyco/blood). Functions, Python
-objects and classes work; ready-made wheels are still to come. [PLAN.md](PLAN.md) says what is planned, and why it is built this way.
+Write Python extension modules in [Blood](https://github.com/anomalyco/blood): functions, classes, type stubs and wheels.
+If you know PyO3, start with [docs/from-pyo3.md](docs/from-pyo3.md). [PLAN.md](PLAN.md) says why it is built this way, and what is still to come.
 
-Works on macOS arm64 and Linux with Python 3.11 or later and Blood 0.0.26.
+Blood is pre-alpha and says not to use it in production. The same goes for this.
+
+## Install
+
+You need:
+
+- macOS 15 or later on Apple silicon, or Linux on x86-64 or arm64 with glibc 2.27 or later.
+- Python 3.11 or later.
+- A C compiler: the Xcode command line tools, or clang 16 or later on Linux.
+- Blood 0.0.26, exactly. [install-blood.sh](examples/word-count/install-blood.sh) downloads it.
+
+brongersmai isn't on PyPI yet, so install it from a checkout: `pip install path/to/brongersmai`. It is only needed to build an
+extension. Those who install your wheels need neither it nor Blood.
 
 ## A first extension
 
-[examples/word-count](examples/word-count) is a complete one. The Blood code:
+[examples/word-count](examples/word-count) is a complete one, and a template for your own. The Blood code:
 
 ```blood
 namespace word_count
@@ -33,7 +45,8 @@ setup(
 )
 ```
 
-With `blood` on the path, `pip install .` builds and installs it.
+With `blood` on the path, `pip install .` builds and installs it. Until brongersmai is on PyPI, first run
+`pip install "setuptools>=80"` and add `--no-build-isolation`.
 
 - **Types.** All of Blood's integers up to 64 bits, `f32`, `f64`, `bool`, `str`, `std.bytes.Bytes`, `Option`, `()`, `Vec`,
   `Set`, `Map`, `Box` and tuples of up to 6. A `Vec` takes any sequence. A number that doesn't fit is an `OverflowError`.
@@ -136,6 +149,35 @@ pub service BasketMethods {
 - **One use at a time.** While a method runs, its instance's value is out on loan. Using the same instance from Python code
   that the method calls raises `RuntimeError: already borrowed`, even if both only read. A `BloodTrap` in a method leaves the
   instance that way for good.
+
+### Type stubs
+
+Every build writes type stubs for the extension, with your names, defaults and docs, so editors and type checkers know it.
+They are in the wheel, and an editable install puts them in the project.
+
+- Arguments are typed by what they accept, and results by what they are: a `Vec<i64>` parameter is `Sequence[int]`, and a
+  `Vec<i64>` result is `list[int]`.
+- `py.Object` is `object` as a parameter and `Any` as a result.
+- For a conversion by hand, `fn hint(mut known: py.Hints) -> str` in the `impl` gives the type, such as `"datetime.date"`.
+
+### Wheels
+
+`pip wheel .` makes one wheel for Python 3.11 and every later version. For wheels that work on other people's machines, use
+[cibuildwheel](https://cibuildwheel.pypa.io): the example has its settings and a GitHub workflow.
+
+- **Processors.** An extension runs on every processor of its kind. Set `BLOOD_CPU=native` for a faster one that may only
+  run on yours.
+- **Licences.** Each wheel holds code from Blood and brongersmai, so the build adds `THIRD-PARTY-LICENSES.txt` for them.
+
+### Known limits
+
+- A `BloodTrap` leaks the memory of its call, and a method that ends in one leaves its instance unusable.
+- An instance can't be used twice at once, even if both uses only read.
+- Classes go in the main module, not in submodules. One type can't be both a class and a `py.FromPy` or `py.IntoPy`.
+- A result can hold about 65,000 new instances. With `py.Of` there is no such limit.
+- The GIL is released for a whole function, not for a part of one.
+- There is no Windows, macOS x86-64, free-threaded Python, buffer protocol, `async` functions, or Python embedded in a
+  Blood program.
 
 ## Tools for Blood
 

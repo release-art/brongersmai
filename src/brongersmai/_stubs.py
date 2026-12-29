@@ -200,7 +200,7 @@ class _Writer:
         if one.kind == "alias":
             return f"{name}: typing.TypeAlias = {parts[0][1]}"
         if one.kind == "keys":
-            keys = ", ".join(f'"{part}": {hint}' for part, hint in parts)
+            keys = ", ".join(f"{part!r}: {hint}" for part, hint in parts)
             return f'{name} = typing.TypedDict("{name}", {{{keys}}})'
         getters = [f"@property\ndef {part}(self) -> {hint}: ..." for part, hint in parts if _can_be_written(part)]
         return _block(f"class {name}(typing.Protocol):", "", *getters)

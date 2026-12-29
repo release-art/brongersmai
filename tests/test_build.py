@@ -9,9 +9,15 @@ from types import ModuleType
 import pytest
 from setuptools import Extension
 
-from brongersmai import BuildError, Error
+from brongersmai import BloodExtension, BuildError, Error
 
-from tests.conftest import build, build_small
+from tests.conftest import ROOT, build, build_small
+
+PLAIN = """\
+    #include <Python.h>
+    static PyModuleDef plain = {PyModuleDef_HEAD_INIT, .m_name = "plain"};
+    PyMODINIT_FUNC PyInit_plain(void) { return PyModuleDef_Init(&plain); }
+    """
 
 
 def _import(library: Path) -> ModuleType:
@@ -116,11 +122,43 @@ def test_a_python_built_for_two_processors_builds_for_ours(tmp_path: Path, monke
 
 def test_an_extension_in_c_is_built_as_usual(tmp_path: Path) -> None:
     source = tmp_path / "plain.c"
-    code = """\
-        #include <Python.h>
-        static PyModuleDef plain = {PyModuleDef_HEAD_INIT, .m_name = "plain"};
-        PyMODINIT_FUNC PyInit_plain(void) { return PyModuleDef_Init(&plain); }
-        """
-    source.write_text(textwrap.dedent(code))
+    source.write_text(textwrap.dedent(PLAIN))
     build(tmp_path, [Extension("plain", [str(source)])])
     assert _import(next(tmp_path.glob("plain.*.so"))).__name__ == "plain"
+
+
+def test_an_extension_is_built_for_every_processor_unless_the_user_chooses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    compiler = tmp_path / "bin/blood"
+    compiler.parent.mkdir()
+    compiler.write_text('#!/bin/sh\necho "for $BLOOD_CPU" >&2\nexit 1\n')
+    compiler.chmod(0o755)
+    monkeypatch.setenv("PATH", str(compiler.parent), prepend=os.pathsep)
+    monkeypatch.delenv("BLOOD_CPU", raising=False)
+    for folder, cpu in (("default", None), ("chosen", "native")):
+        if cpu:
+            monkeypatch.setenv("BLOOD_CPU", cpu)
+        with pytest.raises(BuildError):
+            build_small(tmp_path / folder, "")
+    assert capfd.readouterr().err.split() == ["for", "generic", "for", "native"]
+
+
+@pytest.mark.usefixtures("blood")
+def test_an_editable_build_puts_the_extension_and_its_stubs_in_the_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "project").mkdir()
+    monkeypatch.chdir(tmp_path / "project")
+    example = str(ROOT / "examples/word-count/word_count")
+    plain = tmp_path / "plain.c"
+    plain.write_text(textwrap.dedent(PLAIN))
+    extensions = [BloodExtension("word_count", example, "word_count.Text"), Extension("plain", [str(plain)])]
+    build(tmp_path / "build", extensions, inplace=True)
+    names = {path.relative_to(Path.cwd()).as_posix() for path in Path.cwd().rglob("*.*")}
+    assert {name for name in names if not name.startswith("plain")} == {
+        "word_count.abi3.so",
+        "word_count/__init__.pyi",
+        "word_count/py.typed",
+        "word_count/THIRD-PARTY-LICENSES.txt",
+    }

@@ -162,7 +162,7 @@ def test_a_stub_is_valid_python_whatever_names_the_blood_code_has(tmp_path: Path
             @property
             def value(self) -> int: ...
 
-        _Wrapped = typing.TypedDict("_Wrapped", {"value": str})
+        _Wrapped = typing.TypedDict("_Wrapped", {'value': str})
 
         class _WrappedLike_(typing.Protocol):
             @property

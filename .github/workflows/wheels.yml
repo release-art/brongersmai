@@ -5,6 +5,7 @@ name: Wheels
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch: {}  # this also runs the macOS job, which costs more
 

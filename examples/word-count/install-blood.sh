@@ -16,7 +16,8 @@ if [ -e "$1/version" ]; then rm -rf "$1"; fi  # an older one that this script pu
 mkdir -p "$1"
 curl --fail --location --silent --show-error --output "$1/blood.tar.gz" \
     "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-$PLATFORM.tar.gz"
-echo "$SHA256  $1/blood.tar.gz" | sha256sum --check --quiet
+SUM="$(sha256sum "$1/blood.tar.gz")"
+if [ "${SUM%% *}" != "$SHA256" ]; then echo "the download is damaged: its checksum is wrong" >&2; exit 1; fi
 tar -xzf "$1/blood.tar.gz" -C "$1"
 rm "$1/blood.tar.gz"
 echo "$VERSION" > "$1/version"  # last, so an interrupted run starts again

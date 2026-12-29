@@ -37,12 +37,13 @@ def blood() -> Iterator[Path]:
         yield ROOT / ".blood/dist/blood"
 
 
-def build(folder: Path, extensions: Sequence[Extension], *, debug: bool = False) -> None:
+def build(folder: Path, extensions: Sequence[Extension], *, debug: bool = False, inplace: bool = False) -> None:
     """Build extensions into a folder, as `setup.py build_ext` does."""
     command = build_ext(Distribution({"name": "samples", "ext_modules": list(extensions)}))
     command.build_lib = str(folder)
     command.build_temp = str(folder / "temp")
     command.debug = debug
+    command.inplace = inplace
     command.ensure_finalized()
     with (ROOT / ".blood/tests.lock").open("w") as lock:  # on macOS, builds that share a new cache can fail
         fcntl.flock(lock, fcntl.LOCK_EX)

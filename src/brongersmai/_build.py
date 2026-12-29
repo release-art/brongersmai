@@ -87,12 +87,23 @@ class build_ext(_build_ext):  # noqa: N801  setuptools' own name, which the user
 
     def _write_companions(self, ext: BloodExtension, workspace: Path) -> None:
         """Write the type stubs and the licences next to the extension, in the folder where a package would be."""
-        folder = Path(self.get_ext_fullpath(ext.name)).parent / ext.name.rpartition(".")[2]
+        folder = self._companions(ext)
         folder.mkdir(parents=True, exist_ok=True)
         for name, text in stubs(ext.name, _run_blood(workspace, "run", "glue.main").decode()).items():
             (folder / f"{name or '__init__'}.pyi").write_text(text)
         (folder / "py.typed").touch()
         shutil.copy(_LICENCES, folder)
+
+    def copy_extensions_to_source(self) -> None:
+        """Copy the extensions into the project, for an editable install, and the type stubs with them."""
+        super().copy_extensions_to_source()
+        for ext in self.extensions:
+            if isinstance(ext, BloodExtension):
+                built = Path(self.build_lib, *ext.name.split("."))
+                shutil.copytree(built, self._companions(ext), dirs_exist_ok=True)
+
+    def _companions(self, ext: BloodExtension) -> Path:
+        return Path(self.get_ext_fullpath(ext.name)).parent / ext.name.rpartition(".")[2]
 
     def get_ext_filename(self, fullname: str) -> str:
         """Name the file so that every Python can import it: 3.15 adds its platform, which older ones don't know."""

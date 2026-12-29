@@ -20,6 +20,8 @@ pip install .
 python -c "import word_count; print(word_count.count('the quick brown fox'))"
 ```
 
+Until brongersmai is on PyPI, install it from a checkout first, and add `--no-build-isolation` to `pip install .`.
+
 ## Start your own
 
 1. Copy this folder.
