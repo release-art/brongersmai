@@ -40,10 +40,10 @@ def test_lines_that_never_ran_are_missed_and_the_others_are_not(binary: Path) ->
 
     text = (SAMPLE / "main.blood").read_text().splitlines()
     missed = {text[line - 1].strip() for line in run.files[SAMPLE / "main.blood"].missed}
-    assert run.output == "few!\n"
-    assert 'return "many"' in missed
+    assert run.output == "few 0!\n"
+    assert 'return same("many")' in missed
     assert "}" not in missed
-    assert not missed & {'"few"', '"$text!"', "if n > MANY {"}
+    assert not missed & {'"few ${same(n)}"', '"$text!"', "if n > MANY {"}
 
 
 def test_a_function_the_compiler_dropped_is_missed(binary: Path) -> None:
@@ -54,12 +54,26 @@ def test_a_function_the_compiler_dropped_is_missed(binary: Path) -> None:
     assert {'"$text?"', '"nobody"'} <= {text[line - 1].strip() for line in missed}
 
 
+def test_a_generic_function_is_measured_whichever_of_its_copies_ran(binary: Path) -> None:
+    text = (SAMPLE / "main.blood").read_text().splitlines()
+    line = text.index("    x.clone()") + 1
+
+    lines = blood_cov.lines_with_code(binary, SAMPLE)[SAMPLE / "main.blood"]
+    few, many = (
+        blood_cov.measure(binary, SAMPLE, [str(binary), *arguments]).files[SAMPLE / "main.blood"]
+        for arguments in ([], ["a", "b", "c"])
+    )
+
+    assert len(lines[line]) == 2
+    assert line not in few.missed | many.missed
+
+
 def test_other_arguments_run_other_lines(binary: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert _main(binary, "--fail-under", "50", "--", str(binary), "a", "b", "c") == 0
 
     printed = capsys.readouterr().out
     assert "many!" in printed
-    assert printed.splitlines()[-2].endswith("12-13, 21, 24, 26")
+    assert printed.splitlines()[-2].endswith("12-13, 21, 28, 30")
 
 
 def test_too_little_coverage_fails(binary: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -115,10 +129,10 @@ def test_code_that_blood_splits_over_compile_units_is_all_found(tmp_path: Path) 
     library = Path(__file__).parent / "sample_library"
     built = _build(library, tmp_path / "library", "sample", "--emit", "cdylib", "--dev", "--symbols")
 
-    file = blood_cov.lines_with_code(built, library)[library / "library.blood"]
+    lines = blood_cov.lines_with_code(built, library)[library / "library.blood"]
 
-    assert (library / "library.blood").read_text().splitlines().index("    n * 2") + 1 in file.lines
-    assert not file.missed, "every function is in the library"
+    assert (library / "library.blood").read_text().splitlines().index("    n * 2") + 1 in lines
+    assert all(lines.values()), "every function is in the library"
 
 
 def test_a_file_without_functions_is_left_out_of_the_report(binary: Path) -> None:

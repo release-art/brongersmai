@@ -186,8 +186,8 @@ Blood has no coverage tool and no formatter, and `blood lint` doesn't check the 
 in `tools/`, usable on any Blood project and shaped so that Blood could absorb them.
 
 **[`tools/blood-cov`](tools/blood-cov/README.md): line coverage. Built.** `blood build --symbols` writes source line
-tables, so lldb with one breakpoint per line can tell which lines run. Works on programs and on the spike extension
-inside Python, on macOS; CI runs its tests on Linux.
+tables, so lldb with a breakpoint on each line of each function can tell which lines run. Works on programs, and on an
+extension inside Python.
 - **Code that runs in the compiler.** A derive runs while Blood builds, so the extension doesn't hold it and the tool
   reports it as missed. But a derive is an ordinary function: a small program can call it with a `Schema` made by
   hand, and the tool measures that. Tried on the prototype's derive with an empty `Schema`.

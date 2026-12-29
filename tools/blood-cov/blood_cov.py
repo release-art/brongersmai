@@ -1,8 +1,8 @@
 """Line coverage for Blood code, measured with lldb.
 
 A binary built with `blood build --dev --symbols` says which source line each instruction comes from. This sets a
-one-shot breakpoint on every line that has code, runs a command, and reports the breakpoints that are left: the lines
-that never ran.
+one-shot breakpoint where the code of each line starts, runs a command, and reports the breakpoints that are left: the
+lines that never ran.
 """
 
 import argparse
@@ -55,8 +55,12 @@ _CLOSING = {"(": ")", "[": "]", "{": "}"}
 # From the end of a signature's part to its next brace. The signature goes on over a line break only before a clause.
 _TO_BRACE = re.compile(r"(?:[^\n{=]|\n(?=\s*(?:needs|fails|from|->|\{)))*\{")
 
-_LINE_ENTRY = re.compile(r"^\s*LineEntry: \[.*?\): (.+\.blood):(\d+)(?::\d+)?$", re.MULTILINE)
-_LEFTOVER = re.compile(r"^(\d+): file = ", re.MULTILINE)
+_LINE_ENTRY = re.compile(
+    r"^\s*LineEntry: \[(?P<start>\w+)-.*?\): (?P<path>.+\.blood):(?P<line>\d+)(?::\d+)?\n"
+    r"\s*Symbol: id = \{\w+\}, range = \[(?P<function>\w+)-",
+    re.MULTILINE,
+)
+_LEFTOVER = re.compile(r"^(\d+): address = ", re.MULTILINE)
 _EXITED = re.compile(r"^Process \d+ exited with status = (-?\d+)", re.MULTILINE)
 _LAUNCH = "(lldb) process launch\n"
 
@@ -124,10 +128,11 @@ def _quoted(value: Path) -> str:
     return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def lines_with_code(binary: Path, source: Path) -> dict[Path, FileCoverage]:
-    """The lines of each Blood file under `source` that hold code.
+def lines_with_code(binary: Path, source: Path) -> dict[Path, dict[int, frozenset[int]]]:
+    """The lines of each Blood file under `source` that hold code, each with the addresses where it starts.
 
-    Those the compiler left out of the binary are missed already, whatever runs.
+    That is one address in each copy of its function, as Blood compiles a generic function once for each type. It is
+    none if the compiler left the function out.
     """
     texts = {
         path: path.read_text(encoding="utf-8")
@@ -137,27 +142,31 @@ def lines_with_code(binary: Path, source: Path) -> dict[Path, FileCoverage]:
     # Line by line: Blood can split a file over several compile units, and `dump line-table` shows only the first.
     places = {(path.name, line) for path, text in texts.items() for line in range(1, len(text.splitlines()) + 1)}
     lookups = [f"image lookup --verbose --file {_quoted(Path(name))} --line {line}" for name, line in sorted(places)]
-    compiled: dict[Path, set[int]] = {}
-    for path, line in _LINE_ENTRY.findall(_lldb(lookups, [str(binary)])):
-        compiled.setdefault(Path(path).resolve(), set()).add(int(line))
+    # For each file and line, the first address in each function, which is known by where it starts itself.
+    compiled: dict[Path, dict[int, dict[str, int]]] = {}
+    for entry in _LINE_ENTRY.finditer(_lldb(lookups, [str(binary)])):
+        starts = compiled.setdefault(Path(entry["path"]).resolve(), {}).setdefault(int(entry["line"]), {})
+        start = int(entry["start"], 16)
+        starts[entry["function"]] = min(start, starts.get(entry["function"], start))
     if compiled.keys().isdisjoint(texts):
         raise BloodCovError(
             f"{binary} has no line information for {source}: build it from there with `blood build --dev --symbols`"
         )
-    found: dict[Path, FileCoverage] = {}
+    found: dict[Path, dict[int, frozenset[int]]] = {}
     for path, text in texts.items():
-        lines = compiled.get(path, set())
-        dropped = {line for body in function_lines(text) if lines.isdisjoint(body) for line in body}
-        if counted := (lines | dropped) - _nothing_to_run(text):
-            found[path] = FileCoverage(lines=frozenset(counted), missed=frozenset(counted & dropped))
+        lines = compiled.get(path, {})
+        dropped = {line for body in function_lines(text) if lines.keys().isdisjoint(body) for line in body}
+        if counted := (lines.keys() | dropped) - _nothing_to_run(text):
+            found[path] = {line: frozenset(lines.get(line, {}).values()) for line in counted}
     return found
 
 
 def measure(binary: Path, source: Path, command: Sequence[str]) -> Run:
     """Run `command`, which loads or is `binary`, and record which lines of the Blood files under `source` ran."""
     files = lines_with_code(binary, source)
-    # Only where there is code: on any other line, some versions of lldb move the breakpoint to the next one that has.
-    places = [(path, line) for path, file in files.items() for line in sorted(file.lines - file.missed)]
+    # By address, as lldb on Linux gives a line one breakpoint, in only one of a generic function's copies.
+    places = sorted({start for file in files.values() for starts in file.values() for start in starts})
+    module = _quoted(Path(binary.name))
     # Straight to files: what a program prints through lldb's own terminal can be lost when it exits.
     with tempfile.TemporaryDirectory() as folder:
         output, errors = Path(folder, "output"), Path(folder, "errors")
@@ -166,7 +175,10 @@ def measure(binary: Path, source: Path, command: Sequence[str]) -> Run:
                 f"settings set target.output-path {_quoted(output)}",
                 f"settings set target.error-path {_quoted(errors)}",
                 "settings set target.process.stop-on-exec false",  # some Pythons start another program first
-                *(f"breakpoint set --one-shot true --auto-continue true -f {_quoted(p)} -l {n}" for p, n in places),
+                *(
+                    f"breakpoint set --one-shot true --auto-continue true --shlib {module} --address {at:#x}"
+                    for at in places
+                ),
                 "process launch",
                 "process status",
                 "breakpoint list --brief",
@@ -186,7 +198,10 @@ def measure(binary: Path, source: Path, command: Sequence[str]) -> Run:
         output=said[0],
         errors=said[1],
         files={
-            path: FileCoverage(lines=file.lines, missed=file.missed | {line for at, line in left if at == path})
+            path: FileCoverage(
+                lines=frozenset(file),
+                missed=frozenset(line for line, starts in file.items() if starts <= left),
+            )
             for path, file in files.items()
         },
     )
