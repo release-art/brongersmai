@@ -32,7 +32,7 @@ It is one file, needs Python 3.11 or later and lldb, and is tested with Blood 0.
 - One process. A child process isn't measured, so run pytest with `--numprocesses=0`; a program that replaces the command (`exec`) is.
 - Code that runs in the compiler, such as a derive, is reported as missed: it is in no binary.
 - lldb can't run programs that macOS protects, such as `/usr/bin/python3`.
-- The command's output is printed when it has finished, together with lldb's own lines about the process.
+- The command's output is printed when it has finished, not while it runs.
 
 ## Licence
 

@@ -29,10 +29,11 @@ class FileCoverage:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Run:
-    """A measured command: its exit status, what it printed, and the coverage of each source file."""
+    """A measured command: its exit status, what it wrote to stdout and stderr, and the coverage of each source file."""
 
     status: int
     output: str
+    errors: str
     files: dict[Path, FileCoverage]
 
 
@@ -57,7 +58,7 @@ _TO_BRACE = re.compile(r"(?:[^\n{=]|\n(?=\s*(?:needs|fails|from|->|\{)))*\{")
 _LINE_ENTRY = re.compile(r"^\s*LineEntry: \[.*?\): (.+\.blood):(\d+)(?::\d+)?$", re.MULTILINE)
 _LEFTOVER = re.compile(r"^(\d+): file = ", re.MULTILINE)
 _EXITED = re.compile(r"^Process \d+ exited with status = (-?\d+)", re.MULTILINE)
-_LAUNCH, _STATUS = "(lldb) process launch\n", "(lldb) process status\n"
+_LAUNCH = "(lldb) process launch\n"
 
 
 def _bracket_end(text: str, start: int) -> int:
@@ -157,24 +158,33 @@ def measure(binary: Path, source: Path, command: Sequence[str]) -> Run:
     files = lines_with_code(binary, source)
     # Only where there is code: on any other line, some versions of lldb move the breakpoint to the next one that has.
     places = [(path, line) for path, file in files.items() for line in sorted(file.lines - file.missed)]
-    printed = _lldb(
-        [
-            "settings set target.process.stop-on-exec false",  # some Pythons start another program first
-            *(f"breakpoint set --one-shot true --auto-continue true -f {_quoted(p)} -l {n}" for p, n in places),
-            "process launch",
-            "process status",
-            "breakpoint list --brief",
-        ],
-        command,
-    )
-    output, _, after = printed.partition(_LAUNCH)[2].rpartition(_STATUS)
-    exited = _EXITED.search(after)
+    # Straight to files: what a program prints through lldb's own terminal can be lost when it exits.
+    with tempfile.TemporaryDirectory() as folder:
+        output, errors = Path(folder, "output"), Path(folder, "errors")
+        printed = _lldb(
+            [
+                f"settings set target.output-path {_quoted(output)}",
+                f"settings set target.error-path {_quoted(errors)}",
+                "settings set target.process.stop-on-exec false",  # some Pythons start another program first
+                *(f"breakpoint set --one-shot true --auto-continue true -f {_quoted(p)} -l {n}" for p, n in places),
+                "process launch",
+                "process status",
+                "breakpoint list --brief",
+            ],
+            command,
+        )
+        said = [
+            path.read_text(encoding="utf-8", errors="replace") if path.exists() else "" for path in (output, errors)
+        ]
+    exited = _EXITED.search(printed)
     if exited is None:
-        raise BloodCovError(f"the command crashed or never started:\n{printed.partition(_LAUNCH)[2] or printed}")
-    left = {places[int(number) - 1] for number in _LEFTOVER.findall(after)}
+        why = printed.partition(_LAUNCH)[2] or printed
+        raise BloodCovError("\n".join(["the command crashed or never started:", *said, why]))
+    left = {places[int(number) - 1] for number in _LEFTOVER.findall(printed)}
     return Run(
         status=int(exited[1]),
-        output=output,
+        output=said[0],
+        errors=said[1],
         files={
             path: FileCoverage(lines=file.lines, missed=file.missed | {line for at, line in left if at == path})
             for path, file in files.items()
@@ -225,6 +235,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BloodCovError as error:
         print(f"blood_cov: {error}", file=sys.stderr)
         return 1
+    print(run.errors, end="", file=sys.stderr)
     print(run.output)
     print(report(run.files, options.source))
     if run.status:

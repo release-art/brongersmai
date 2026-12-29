@@ -1,3 +1,4 @@
+import fcntl
 import os
 import runpy
 import shutil
@@ -18,7 +19,10 @@ def _build(source: Path, binary: Path, *flags: str) -> Path:
     blood = ROOT / ".blood/dist/blood"
     assert blood.exists(), "run bin/get-blood.sh first: these tests need the pinned Blood compiler"
     env = {**os.environ, "BLOOD_TOOLCHAIN": "local", "XDG_CACHE_HOME": str(ROOT / ".blood/cache")}
-    subprocess.run([blood, "build", *flags, "-o", binary], cwd=source, env=env, check=True)
+    # One at a time: on macOS, Blood 0.0.26 can fail when several builds create the same cache at once.
+    with (ROOT / ".blood/tests.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        subprocess.run([blood, "build", *flags, "-o", binary], cwd=source, env=env, check=True)
     return binary
 
 
@@ -36,7 +40,7 @@ def test_lines_that_never_ran_are_missed_and_the_others_are_not(binary: Path) ->
 
     text = (SAMPLE / "main.blood").read_text().splitlines()
     missed = {text[line - 1].strip() for line in run.files[SAMPLE / "main.blood"].missed}
-    assert "few!" in run.output
+    assert run.output == "few!\n"
     assert 'return "many"' in missed
     assert "}" not in missed
     assert not missed & {'"few"', '"$text!"', "if n > MANY {"}
@@ -68,7 +72,17 @@ def test_a_program_started_by_the_command_is_measured_when_it_replaces_it(binary
 
     run = blood_cov.measure(binary, SAMPLE, [sys.executable, "-c", replace])
 
-    assert "many!" in run.output
+    assert run.output == "many!\n"
+
+
+def test_what_the_command_prints_is_passed_on(binary: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    speak = "import sys; print('to stdout'); print('to stderr', file=sys.stderr)"
+
+    assert _main(binary, "--", sys.executable, "-c", speak) == 0
+
+    printed = capsys.readouterr()
+    assert printed.out.startswith("to stdout\n")
+    assert printed.err == "to stderr\n"
 
 
 def test_a_failing_command_fails_with_its_own_status(binary: Path, capsys: pytest.CaptureFixture[str]) -> None:
