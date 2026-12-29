@@ -130,10 +130,16 @@ def test_a_stub_is_valid_python_whatever_names_the_blood_code_has(tmp_path: Path
 
         @derive(Copy, py.Class)
         @py.Class(name: "Box")
-        pub struct Box_ { size: i64 }
+        pub struct Box_ {
+            size: i64,
+            /// How many are inside.
+            @py.Class(get: true)
+            pub count: i64,
+        }
 
         @derive(py.Methods)
         pub service BoxMethods {
+            fn __new__(cls: i64) -> Box_
             /// A regular expression, \\d.
             fn str(this: Box_, class: str) -> i64
             @py.Setter
@@ -142,6 +148,7 @@ def test_a_stub_is_valid_python_whatever_names_the_blood_code_has(tmp_path: Path
             fn Box(this: Box_) -> Box_
         }
         pub layer BoxMethods.Live: BoxMethods {
+            fn __new__(cls: i64) -> Box_ { Box_ { size: cls, count: 0 } }
             fn str(this: Box_, class: str) -> i64 { this.size }
             fn set_size(mut this: Box_, value: i64) { this.size = value }
             fn Box(this: Box_) -> Box_ { this }
@@ -179,9 +186,13 @@ def test_a_stub_is_valid_python_whatever_names_the_blood_code_has(tmp_path: Path
 
         class Box:
             @property
+            def count(self) -> int:
+                """How many are inside."""
+            @property
             def size(self) -> typing.Never: ...
             @size.setter
             def size(self, value: int) -> None: ...
+            def __new__(cls, cls_: int) -> typing.Self: ...
             def str(self, class_: builtins.str) -> int:
                 """A regular expression, \\\\d."""
             def Box(self) -> small.Box:

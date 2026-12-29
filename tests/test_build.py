@@ -148,17 +148,17 @@ def test_an_extension_is_built_for_every_processor_unless_the_user_chooses(
 def test_an_editable_build_puts_the_extension_and_its_stubs_in_the_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "project").mkdir()
+    (tmp_path / "project/shop").mkdir(parents=True)
     monkeypatch.chdir(tmp_path / "project")
     example = str(ROOT / "examples/word-count/word_count")
     plain = tmp_path / "plain.c"
     plain.write_text(textwrap.dedent(PLAIN))
     extensions = [BloodExtension("word_count", example, "word_count.Text"), Extension("plain", [str(plain)])]
-    build(tmp_path / "build", extensions, inplace=True)
+    build(tmp_path / "build", extensions, inplace=True, package="shop")
     names = {path.relative_to(Path.cwd()).as_posix() for path in Path.cwd().rglob("*.*")}
-    assert {name for name in names if not name.startswith("plain")} == {
-        "word_count.abi3.so",
-        "word_count/__init__.pyi",
-        "word_count/py.typed",
-        "word_count/THIRD-PARTY-LICENSES.txt",
+    assert {name for name in names if not name.startswith("shop/plain")} == {
+        "shop/word_count.abi3.so",
+        "shop/word_count/__init__.pyi",
+        "shop/word_count/py.typed",
+        "shop/word_count/THIRD-PARTY-LICENSES.txt",
     }

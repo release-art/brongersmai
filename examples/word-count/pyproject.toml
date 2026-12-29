@@ -16,6 +16,9 @@ packages = []
 [tool.distutils.bdist_wheel]
 py-limited-api = "cp311"
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
 [tool.cibuildwheel]
 build = "cp311-*"
 skip = "*-musllinux_*"  # Blood needs glibc

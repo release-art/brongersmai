@@ -14,7 +14,7 @@ Update this table in each step's pull request. It is how a new session finds its
 | 3. Functions (Phase 1) | In review | [4](https://github.com/release-art/brongersmai/pull/4) |
 | 4. Python objects (Phase 2) | In review | [5](https://github.com/release-art/brongersmai/pull/5) |
 | 5. Classes (Phase 3) | In review | [6](https://github.com/release-art/brongersmai/pull/6) |
-| 6. Distribution (Phase 4) | Not started | |
+| 6. Distribution (Phase 4) | In review | [7](https://github.com/release-art/brongersmai/pull/7) |
 
 Phase 5 is on demand and isn't part of this run. After step 6, report and stop.
 

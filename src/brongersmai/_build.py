@@ -89,7 +89,8 @@ class build_ext(_build_ext):  # noqa: N801  setuptools' own name, which the user
         """Write the type stubs and the licences next to the extension, in the folder where a package would be."""
         folder = self._companions(ext)
         folder.mkdir(parents=True, exist_ok=True)
-        for name, text in stubs(ext.name, _run_blood(workspace, "run", "glue.main").decode()).items():
+        package = self.get_ext_fullname(ext.name)
+        for name, text in stubs(package, _run_blood(workspace, "run", "glue.main").decode()).items():
             (folder / f"{name or '__init__'}.pyi").write_text(text, encoding="utf-8")
         (folder / "py.typed").touch()
         shutil.copy(_LICENCES, folder)
@@ -99,7 +100,7 @@ class build_ext(_build_ext):  # noqa: N801  setuptools' own name, which the user
         super().copy_extensions_to_source()
         for ext in self.extensions:
             if isinstance(ext, BloodExtension):
-                built = Path(self.build_lib, *ext.name.split("."))
+                built = Path(self.build_lib, *self.get_ext_fullname(ext.name).split("."))
                 shutil.copytree(built, self._companions(ext), dirs_exist_ok=True)
 
     def _companions(self, ext: BloodExtension) -> Path:

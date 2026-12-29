@@ -120,7 +120,8 @@ def _until_empty(words: Iterator[str]) -> Iterator[str]:
 
 def _read_function(kind: str, spec: Iterator[str], hints: Iterator[str]) -> _Function:
     next(spec)  # its number
-    name, doc = next(spec), next(spec).partition("\n--\n\n")[2]
+    name, text = next(spec), next(spec)
+    doc = text.partition("\n--\n\n")[2] if "\n--\n\n" in text else text  # a field has no signature
     parameters = [
         _Parameter(name=word) if word in ("*", "/") else _Parameter(name=word, default=next(spec), hint=next(hints))
         for word in _until_empty(spec)
@@ -246,13 +247,13 @@ class _Writer:
             first = ["cls" if one.kind == "classmethod" else "self"]
             # Nobody passes these by keyword, so a `/` after only them says nothing.
             parameters = parameters[2:] if parameters[1:2] == [_Parameter(name="/")] else parameters[1:]
-        words = ", ".join([*first, *(self._parameter(parameter, one.name, scope) for parameter in parameters)])
+        words = ", ".join([*first, *(self._parameter(parameter, one.name, scope, first) for parameter in parameters)])
         return _block(f"{decorator}def {one.name}({words}) -> {result}:", one.doc)
 
-    def _parameter(self, one: _Parameter, function: str, scope: _Scope) -> str:
+    def _parameter(self, one: _Parameter, function: str, scope: _Scope, taken: Sequence[str]) -> str:
         if not one.hint:
             return one.name
         # These get any object, and say `NotImplemented` to those of other types.
         hint = "object" if function in ("__eq__", "__ne__") else self._hint(one.hint, scope)
-        name = one.name if _can_be_written(one.name.lstrip("*")) else f"{one.name}_"
+        name = one.name if _can_be_written(one.name.lstrip("*")) and one.name not in taken else f"{one.name}_"
         return f"{name}: {hint}" + (f" = {one.default}" if one.default else "")
