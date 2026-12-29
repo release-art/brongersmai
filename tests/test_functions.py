@@ -350,6 +350,14 @@ def test_an_object_cannot_be_used_after_its_call(misuse: ModuleType) -> None:
         misuse.use_undefined()
 
 
+def test_raw_operations_stay_inside_their_memory(misuse: ModuleType) -> None:
+    assert misuse.copy_wrongly("text", 9) == b"\7" * 104
+    with pytest.raises(SystemError):
+        misuse.refuse_wrongly()
+    with pytest.raises(IndexError):
+        misuse.raise_undefined()
+
+
 def test_a_failure_without_an_exception_is_still_an_exception(misuse: ModuleType) -> None:
     with pytest.raises(SystemError, match=r"^Blood returned neither a value nor an error$"):
         misuse.fail_silently()

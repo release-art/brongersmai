@@ -9,6 +9,9 @@ pub service Misuse {
     fn stay_detached() -> i64
     fn use_too_late(handle: u64) fails { py.Raised }
     fn use_undefined() fails { py.Raised }
+    fn copy_wrongly(text: str, number: i64) -> std.bytes.Bytes
+    fn refuse_wrongly() fails { py.Raised }
+    fn raise_undefined() fails { py.Raised }
     fn fail_twice() fails { py.Raised }
     fn recover() -> bool
     fn hoard(count: u64) fails { py.Raised }
@@ -49,6 +52,22 @@ pub layer Misuse.Live: Misuse needs { py.Python } {
         let word: u64 = 0
         let _ = py.Python.load(py.Python.none() + 1, mut word)
         py.Python.refuse(1, 0, std.bytes.of_str("int"))
+        fail py.Raised {}
+    }
+    fn copy_wrongly(text: str, number: i64) -> std.bytes.Bytes {
+        let first = py.Python.none() - 2 // the handles of the two arguments come before a new one
+        let out: Vec<u8> = Vec.filled(text.len() + 100, 7)
+        py.Python.copy(first, mut out)
+        py.Python.copy(first + 1, mut out)
+        py.Python.copy(first + number.to_u64(), mut out)
+        std.bytes.Bytes.from_vec(move out)
+    }
+    fn refuse_wrongly() fails { py.Raised } {
+        py.Python.refuse(py.Python.none(), 0, std.bytes.of_str("int"))
+        fail py.Raised {}
+    }
+    fn raise_undefined() fails { py.Raised } {
+        py.Python.raise(9, std.bytes.of_str("message"))
         fail py.Raised {}
     }
     fn fail_twice() fails { py.Raised } {
@@ -99,6 +118,8 @@ priv fn touch_everything() -> bool needs { py.Python } {
         py.Python.str(std.bytes.of_str("text")),
         py.Python.bytes(std.bytes.of_str("data")),
     ]
+    let out: Vec<u8> = [0]
+    py.Python.copy(1, mut out)
     py.Python.refuse(1, 0, std.bytes.of_str("int"))
     py.Python.raise(0, std.bytes.of_str("message"))
     py.Python.detach()

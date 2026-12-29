@@ -42,7 +42,9 @@ typedef struct {
 
 enum { INLINE_REFERENCES = 16, INDEX_BITS = 24, SPEC_OPERATION = -1 };
 
-// One call into Blood. A handle is a frame's generation and an index into its references.
+// One call into Blood. A handle is a frame's generation and an index into its references. Generations start again
+// after a trillion calls, from 1, so that no handle is 0.
+#define LAST_GENERATION (UINT64_MAX >> INDEX_BITS)
 typedef struct Frame {
     struct Frame *outer;
     const Function *function;
@@ -95,9 +97,11 @@ static uint64_t own(PyObject *object) {
     return top->generation << INDEX_BITS | top->used++;
 }
 
+static size_t index_of(uint64_t handle) { return handle & ((1 << INDEX_BITS) - 1); }
+
 // The object behind a handle, borrowed, or NULL with the error kept.
 static PyObject *object_of(uint64_t handle) {
-    size_t index = handle & ((1 << INDEX_BITS) - 1);
+    size_t index = index_of(handle);
     if (handle >> INDEX_BITS == top->generation && index < top->used) return top->references[index];
     PyErr_SetString(PyExc_ReferenceError, "Blood used a Python object after the call it belonged to");
     keep_error();
@@ -134,6 +138,10 @@ static uint32_t load_float(PyObject *object, uint64_t *word) {
     return FLOAT;
 }
 
+static bool is_text(PyObject *object) {
+    return PyUnicode_Check(object) || PyBytes_Check(object) || PyByteArray_Check(object);
+}
+
 static const char *text_of(PyObject *object, Py_ssize_t *size) {
     if (PyUnicode_Check(object)) return PyUnicode_AsUTF8AndSize(object, size);
     if (PyBytes_Check(object)) {
@@ -155,15 +163,14 @@ uint32_t bpy_load(uint64_t handle, uint64_t *word) {
     }
     if (PyLong_Check(object)) return load_int(object, word);
     if (PyFloat_Check(object)) return load_float(object, word);
-    bool is_str = PyUnicode_Check(object);
-    if (is_str || PyBytes_Check(object) || PyByteArray_Check(object)) {
+    if (is_text(object)) {
         Py_ssize_t size;
         if (!text_of(object, &size)) {  // a str with a lone surrogate has no UTF-8
             keep_error();
             return FAILED;
         }
         *word = (uint64_t)size;
-        return is_str ? STR : BYTES;
+        return PyUnicode_Check(object) ? STR : BYTES;
     }
     // A number of another library, such as NumPy's.
     bool is_int = PyIndex_Check(object);
@@ -178,17 +185,18 @@ uint32_t bpy_load(uint64_t handle, uint64_t *word) {
     return kind;
 }
 
-// Copy the str or bytes that `bpy_load` has just measured. No Python code has run since.
+// Copy the str or bytes that `bpy_load` has just measured. Anything else leaves `out` as it was.
 void bpy_copy(uint64_t handle, uint8_t *out, size_t size) {
-    Py_ssize_t same;
-    memcpy(out, text_of(object_of(handle), &same), size);
+    PyObject *object = may_use_python() ? object_of(handle) : NULL;
+    if (!object || !is_text(object)) return;
+    Py_ssize_t measured;
+    const char *text = text_of(object, &measured);
+    if ((size_t)measured == size) memcpy(out, text, size);
 }
-
-static PyObject *new_none(void) { return Py_NewRef(Py_None); }
 
 #define MAKE(name, parameters, object) \
     uint64_t name parameters { return may_use_python() ? own(object) : 0; }
-MAKE(bpy_none, (void), new_none())
+MAKE(bpy_none, (void), Py_NewRef(Py_None))
 MAKE(bpy_bool, (uint32_t value), PyBool_FromLong(value))
 MAKE(bpy_int, (int64_t value), PyLong_FromLongLong(value))
 MAKE(bpy_uint, (uint64_t value), PyLong_FromUnsignedLongLong(value))
@@ -199,8 +207,8 @@ MAKE(bpy_bytes, (const char *data, size_t size), PyBytes_FromStringAndSize(data,
 // Refuse an argument: `why` is 0 for its type, 1 for its range, 2 for its value.
 void bpy_refuse(uint64_t argument, uint32_t why, const char *text, size_t size) {
     PyObject *object = may_use_python() ? object_of(argument) : NULL;
-    if (!object) return;
-    PyObject *name = top->function->parameters[argument & ((1 << INDEX_BITS) - 1)].name;
+    if (!object || index_of(argument) >= top->function->count) return;
+    PyObject *name = top->function->parameters[index_of(argument)].name;
     PyObject *reason = PyUnicode_FromStringAndSize(text, (Py_ssize_t)size);
     PyObject *type = why == 0 && reason ? PyType_GetName(Py_TYPE(object)) : NULL;
     if (type) {
@@ -216,8 +224,9 @@ void bpy_refuse(uint64_t argument, uint32_t why, const char *text, size_t size) 
 // Fail the call with the exception class made for the operation's error number `index`.
 void bpy_raise(uint64_t index, const char *text, size_t size) {
     if (!may_use_python()) return;
-    PyObject *message = PyUnicode_FromStringAndSize(text, (Py_ssize_t)size);
-    if (message) PyErr_SetObject(PyList_GetItem(top->function->errors, (Py_ssize_t)index), message);
+    PyObject *class = PyList_GetItem(top->function->errors, (Py_ssize_t)index);
+    PyObject *message = class ? PyUnicode_FromStringAndSize(text, (Py_ssize_t)size) : NULL;
+    if (message) PyErr_SetObject(class, message);
     Py_XDECREF(message);
     keep_error();
 }
@@ -236,7 +245,8 @@ void bpy_attach(void) { attach(top); }
 
 static void enter(Frame *frame, const Function *function) {
     static uint64_t generation;  // guarded by the GIL
-    *frame = (Frame){.outer = top, .function = function, .generation = ++generation, .room = INLINE_REFERENCES};
+    generation = generation % LAST_GENERATION + 1;
+    *frame = (Frame){.outer = top, .function = function, .generation = generation, .room = INLINE_REFERENCES};
     frame->references = frame->inline_references;
     top = frame;
 }
@@ -341,7 +351,7 @@ static PyObject *attribute(const char *module, const char *name) {
     return found;
 }
 
-// The spec that the derive writes is a list of strings, each ending in a zero byte: see derive.blood.
+// The spec that the derive writes is a list of strings, each ending in a zero byte: see module.blood.
 static const char *next(const char **spec) {
     const char *text = *spec;
     *spec += strlen(text) + 1;
