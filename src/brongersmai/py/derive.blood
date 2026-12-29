@@ -1,0 +1,281 @@
+/// The derives of [[FromPy]] and [[IntoPy]], for structs and enums.
+namespace py
+
+/// The values that [[Want]] found for a struct's fields or an enum's variants.
+pub struct Parts { pub values: Vec<Val>, pub name: str }
+
+/// The parts of `v`, which should have been read as `name` wants.
+pub fn py.internal.parts(move v: Val, name: str) -> Parts fails { Mismatch } {
+    match move v {
+        .Fields(values) | .Ways(values) => Parts { values, name: name.clone() }
+        _ => fail Mismatch.Type(name.clone())
+    }
+}
+
+/// Convert one of them.
+pub fn py.internal.take<T: FromPy>(mut p: Parts, index: u64, place: str) -> T fails { Mismatch } {
+    py.internal.part(mut p.values, index, place)?
+}
+
+/// Take one that has parts of its own.
+pub fn py.internal.inner(mut p: Parts, index: u64) -> Parts fails { Mismatch } {
+    py.internal.parts(std.mem.replace(mut p.values[index], .None), p.name)?
+}
+
+/// Whether one of them is this text.
+pub fn py.internal.is(p: Parts, index: u64, text: str) -> bool { p.values[index] is .Str(s) && s == text }
+
+/// No variant fits.
+pub fn py.internal.refuse<T>(p: Parts) -> T fails { Mismatch } { fail Mismatch.Type(p.name.clone()) }
+
+/// What `T` wants.
+pub fn py.internal.want<T: FromPy>() -> Want { T.want() }
+
+/// The same, for a part of a [[Want]].
+pub fn py.internal.lazily<T: FromPy>() -> fn() -> Want { { => T.want() } }
+
+pub fn py.internal.val<T: IntoPy>(move v: T) -> Val { T.into_val(move v) }
+
+pub fn py.internal.entry<T: IntoPy>(name: str, move v: T) -> (Val, Val) { (.Str(name.clone()), T.into_val(move v)) }
+
+/// A field's name in Python.
+priv fn python_name(f: std.meta.Field) -> str fails { std.meta.Refused } {
+    std.meta.attr_str(f.attrs, "name", f.name)?
+}
+
+@budget(max_steps: 5000000)
+pub fn derive_from_py(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { from_py_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+/// A [[Want]] for named fields, as attributes or as a dict's keys.
+priv fn fields_want(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    fields: Vec<std.meta.Field>,
+    variant: str,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let lazily = std.meta.declared_use(s, "py.internal.lazily")?
+    let names: Vec<std.meta.Expr> = []
+    let wants: Vec<std.meta.Expr> = []
+    for f in fields {
+        names.push(std.meta.str_lit(mut b, python_name(f)?))
+        wants.push(quote { $lazily::<$(f.ty)>() })
+    }
+    let first: std.meta.Expr = quote { [..$names] }
+    let second: std.meta.Expr = quote { [..$wants] }
+    want_of(mut b, s, variant, [first, second])?
+}
+
+priv fn want_of(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    variant: str,
+    move values: Vec<std.meta.Expr>,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    std.meta.positional_variant(
+        mut b,
+        std.meta.declared_use(s, "py.Want")?,
+        variant,
+        [std.meta.FieldInit { name: "$i", value: values[i] } for i in 0..values.len()],
+    )
+}
+
+/// Take each named field out of the parts in the local `parts`.
+priv fn taken(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    fields: Vec<std.meta.Field>,
+    parts: std.meta.Expr,
+    what: str,
+) -> Vec<std.meta.FieldInit> fails { std.meta.Refused } {
+    let take = std.meta.declared_use(s, "py.internal.take")?
+    let out: Vec<std.meta.FieldInit> = []
+    for i in 0..fields.len() {
+        let index = std.meta.u64_lit(mut b, i)
+        let place = std.meta.str_lit(mut b, "$what '${python_name(fields[i])?}'")
+        let value: std.meta.Expr = quote { $take::<$(fields[i].ty)>(mut $parts, $index, $place)? }
+        out.push(std.meta.FieldInit { name: fields[i].name.clone(), value })
+    }
+    out
+}
+
+priv fn from_py_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let std.meta.DefInfo { name, shape, .. } = std.meta.def_info(s, s.target)
+    let b = std.meta.builder(s)
+    let part = std.meta.declared_use(s, "py.Parts")?
+    let open = std.meta.declared_use(s, "py.internal.parts")?
+    let v = std.meta.param(mut b, 0)
+    let name_e = std.meta.str_lit(mut b, name)
+    let of: std.meta.Expr = quote { $open(move $v, $name_e)? }
+    let parts = std.meta.local(mut b, "py_parts")
+    let parts_t = std.meta.push_ty(mut b, .Named { def: part, args: [] })
+    let steps: Vec<std.meta.Step> = [.Let { name: "py_parts", ty: parts_t, value: of }]
+    let (want, last) = match shape {
+        .Struct { fields, .. } => {
+            let keys = std.meta.attr_bool(std.meta.def_attrs(s, s.target), "keys")?
+            let (variant, what) = if keys { ("Keys", "key") } else { ("Attributes", "attribute") }
+            let inits = taken(mut b, s, fields, parts, what)?
+            (
+                fields_want(mut b, s, fields, variant)?,
+                std.meta.push_expr(mut b, .StructInit { ty: s.target, type_args: [], fields: inits }),
+            )
+        }
+        .Enum { variants, .. } => {
+            let wants: Vec<std.meta.Expr> = []
+            for i in 0..variants.len() {
+                wants.push(variant_want(mut b, s, variants[i])?)
+                let attempt = variant_attempt(mut b, s, variants[i], i, parts)?
+                steps.push(.Do { expr: attempt })
+            }
+            let ways: std.meta.Expr = quote { [..$wants] }
+            let refuse = std.meta.declared_use(s, "py.internal.refuse")?
+            let self_t = std.meta.push_ty(mut b, .Named { def: s.target, args: [] })
+            (want_of(mut b, s, "Any", [ways])?, quote { $refuse::<$self_t>($parts)? })
+        }
+        _ => fail refusal("", "`@derive(py.FromPy)` needs a `struct` or an `enum`")
+    }
+    let from_val = std.meta.seq(mut b, steps, last)
+    std.meta.emit(
+        b,
+        [
+            std.meta.ImplFn { name: "from_val", overflow: .Default, body: from_val },
+            std.meta.ImplFn { name: "want", overflow: .Default, body: want },
+        ],
+    )
+}
+
+/// The type of a variant's unnamed fields: that of a single one, or a tuple.
+priv fn unnamed(mut b: std.meta.Builder, fields: Vec<std.meta.Field>) -> std.meta.Ty {
+    if fields.len() == 1 { return fields[0].ty }
+    std.meta.push_ty(mut b, .Tuple { items: [f.ty for f in fields] })
+}
+
+priv fn variant_want(mut b: std.meta.Builder, s: std.meta.Schema, v: std.meta.Variant) -> std.meta.Expr
+    fails { std.meta.Refused } {
+    if std.meta.is_positional(v.fields) {
+        let want = std.meta.declared_use(s, "py.internal.want")?
+        let ty = unnamed(mut b, v.fields)
+        return quote { $want::<$ty>() }
+    }
+    if v.fields.is_empty() {
+        return std.meta.enum_unit(mut b, std.meta.declared_use(s, "py.Want")?, "Value")
+    }
+    fields_want(mut b, s, v.fields, "Attributes")?
+}
+
+/// Return a variant if its way of reading the value worked.
+priv fn variant_attempt(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    v: std.meta.Variant,
+    i: u64,
+    parts: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let index = std.meta.u64_lit(mut b, i)
+    if v.fields.is_empty() {
+        let unit = std.meta.enum_unit(mut b, s.target, v.name)
+        let name = std.meta.str_lit(mut b, v.name)
+        let is_name = std.meta.declared_use(s, "py.internal.is")?
+        return quote { if $is_name($parts, $index, $name) { return $unit } }
+    }
+    let body = if std.meta.is_positional(v.fields) {
+        let take = std.meta.declared_use(s, "py.internal.take")?
+        let ty = unnamed(mut b, v.fields)
+        let place = std.meta.str_lit(mut b, "")
+        let taken: std.meta.Expr = quote { $take::<$ty>(mut $parts, $index, $place)? }
+        let names = [std.meta.numbered("py_f_", k) for k in 0..v.fields.len()]
+        let inits = [
+            std.meta.FieldInit { name: "$k", value: std.meta.local(mut b, names[k]) } for k in 0..v.fields.len()
+        ]
+        let made = std.meta.positional_variant(mut b, s.target, v.name, inits)
+        let give = std.meta.push_expr(mut b, .Return { value: made })
+        if names.len() == 1 {
+            std.meta.let_expr(mut b, names[0], ty, taken, give)
+        } else {
+            std.meta.tuple_bind(mut b, names, taken, give)
+        }
+    } else {
+        let inner = std.meta.local(mut b, "py_inner")
+        let inner_t = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "py.Parts")?, args: [] })
+        let open = std.meta.declared_use(s, "py.internal.inner")?
+        let opened: std.meta.Expr = quote { $open(mut $parts, $index)? }
+        let fields = taken(mut b, s, v.fields, inner, "attribute")?
+        let made = std.meta.push_expr(
+            mut b,
+            .EnumInit { ty: s.target, type_args: [], variant: v.name.clone(), fields },
+        )
+        let give = std.meta.push_expr(mut b, .Return { value: made })
+        std.meta.let_expr(mut b, "py_inner", inner_t, opened, give)
+    }
+    let wild = std.meta.wild_pat(mut b)
+    let nothing = std.meta.unit(mut b)
+    let arms: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, wild, nothing)]
+    std.meta.push_expr(mut b, .Try { body, arms, pass_on: false })
+}
+
+@budget(max_steps: 5000000)
+pub fn derive_into_py(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { into_py_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn into_py_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let v = std.meta.param(mut b, 0)
+    let arms: Vec<std.meta.MatchArm> = []
+    match std.meta.def_info(s, s.target).shape {
+        .Struct { fields, .. } => {
+            let pattern = std.meta.push_pat(mut b, .Struct { ty: s.target, fields: bindings(mut b, fields) })
+            let made = dict(mut b, s, fields)?
+            arms.push(std.meta.arm(mut b, pattern, made))
+        }
+        .Enum { variants, .. } => {
+            for w in variants {
+                let pattern = std.meta.push_pat(
+                    mut b,
+                    .Variant { ty: s.target, variant: w.name.clone(), fields: bindings(mut b, w.fields) },
+                )
+                let made = if w.fields.is_empty() {
+                    let name = std.meta.str_lit(mut b, w.name)
+                    val_of(mut b, s, "Str", quote { $name.clone() })?
+                } else if std.meta.is_positional(w.fields) {
+                    let val = std.meta.declared_use(s, "py.internal.val")?
+                    let locals = [f.value for f in values(mut b, w.fields)]
+                    let whole = if locals.len() == 1 {
+                        locals[0]
+                    } else {
+                        std.meta.push_expr(mut b, .Tuple { items: locals })
+                    }
+                    let ty = unnamed(mut b, w.fields)
+                    quote { $val::<$ty>(move $whole) }
+                } else {
+                    dict(mut b, s, w.fields)?
+                }
+                arms.push(std.meta.arm(mut b, pattern, made))
+            }
+        }
+        _ => fail refusal("", "`@derive(py.IntoPy)` needs a `struct` or an `enum`")
+    }
+    let moved = std.meta.push_expr(mut b, .Move { value: v })
+    let body = std.meta.match_expr(mut b, moved, arms)
+    std.meta.emit_one(b, "into_val", .Default, body)
+}
+
+priv fn val_of(mut b: std.meta.Builder, s: std.meta.Schema, variant: str, value: std.meta.Expr) -> std.meta.Expr
+    fails { std.meta.Refused } {
+    let val = std.meta.declared_use(s, "py.Val")?
+    std.meta.positional_variant(mut b, val, variant, [std.meta.FieldInit { name: "0", value }])
+}
+
+/// A dict of the fields that [[bindings]] bound.
+priv fn dict(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Field>) -> std.meta.Expr
+    fails { std.meta.Refused } {
+    let entry = std.meta.declared_use(s, "py.internal.entry")?
+    let locals = values(mut b, fields)
+    let entries: Vec<std.meta.Expr> = []
+    for i in 0..fields.len() {
+        let name = std.meta.str_lit(mut b, python_name(fields[i])?)
+        entries.push(quote { $entry::<$(fields[i].ty)>($name, move $(locals[i].value)) })
+    }
+    val_of(mut b, s, "Dict", quote { [..$entries] })?
+}

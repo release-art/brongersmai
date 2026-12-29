@@ -1,4 +1,4 @@
-/// Call `py.derive_module` as a normal function. The compiler runs it while it builds, where `blood-cov` can't see it.
+/// Call the bridge's derives as normal functions. The compiler runs it while it builds, where `blood-cov` can't see it.
 namespace driver
 
 /// The schemas' definitions, by index: the derived service, what the derive may use, a marker, and errors.
@@ -28,12 +28,17 @@ priv fn field(name: str) -> std.meta.Field {
     std.meta.Field { name: name.clone(), ty: TEXT, born: name.clone(), attrs: [], refined: .None }
 }
 
-priv fn schema(shape: std.meta.DefShape) -> std.meta.Schema {
-    let odd: Vec<std.meta.Variant> = [
+/// The variants of an enum, one of each kind.
+priv fn odd() -> Vec<std.meta.Variant> {
+    [
         std.meta.Variant { name: "Plain", fields: [], attrs: [] },
+        std.meta.Variant { name: "One", fields: [field("0")], attrs: [], positional: true },
         std.meta.Variant { name: "Pair", fields: [field("0"), field("1")], attrs: [], positional: true },
         std.meta.Variant { name: "Named", fields: [field("why")], attrs: [] },
     ]
+}
+
+priv fn schema(shape: std.meta.DefShape) -> std.meta.Schema {
     std.meta.Schema {
         target: std.meta.Def { id: 0 },
         trait_def: std.meta.Def { id: 1 },
@@ -46,13 +51,42 @@ priv fn schema(shape: std.meta.DefShape) -> std.meta.Schema {
             named("py.Raised", .Struct { linear: false, fields: [] }),
             named("py.Detach", .Other),
             named("driver.Fault", .Struct { linear: false, fields: [field("why")] }),
-            named("driver.Odd", .Enum { linear: false, variants: odd }),
+            named("driver.Odd", .Enum { linear: false, variants: odd() }),
             named("other.Fault", .Struct { linear: false, fields: [] }),
             named("driver.NotAnError", .Other),
         ],
         types: [.Str],
         implemented: [],
         uses: [std.meta.Def { id } for id in FIRST_USE..DETACH],
+    }
+}
+
+/// The schema of a type to convert, whose derives may use everything that they name.
+priv fn data(shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>) -> std.meta.Schema {
+    let helpers: Vec<str> = [
+        "py.Want",
+        "py.Parts",
+        "py.Val",
+        "py.internal.want",
+        "py.internal.lazily",
+        "py.internal.parts",
+        "py.internal.inner",
+        "py.internal.take",
+        "py.internal.is",
+        "py.internal.refuse",
+        "py.internal.val",
+        "py.internal.entry",
+    ]
+    let defs: Vec<std.meta.DefInfo> = [named("driver.Data", shape)]
+    for name in helpers { defs.push(named(name, .Other)) }
+    std.meta.Schema {
+        target: std.meta.Def { id: 0 },
+        trait_def: std.meta.Def { id: 1 },
+        defs,
+        types: [.Str],
+        implemented: [],
+        uses: [std.meta.Def { id } for id in 1..helpers.len() + 1],
+        def_attrs: [attrs.clone()],
     }
 }
 
@@ -83,13 +117,23 @@ priv fn operation(name: str, params: Vec<std.meta.ParamSig>, fails: Vec<u64>, at
 
 /// Derive a service with these operations, and print the plan's outcome.
 priv fn derive(what: str, ops: Vec<std.meta.OpSig>) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    show(what, schema(.Service { ops: ops.clone(), mounts: [], attrs: [], doc: "A service." }))?
+    show(what, py.derive_module(schema(.Service { ops: ops.clone(), mounts: [], attrs: [], doc: "A service." })))?
 }
 
-priv fn show(what: str, s: std.meta.Schema) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let outcome = match py.derive_module(s) {
+/// Derive both conversions of a type.
+priv fn convert(what: str, shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>)
+    needs { std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let s = data(shape, attrs)
+    show("$what from Python", py.derive_from_py(s))?
+    show("$what into Python", py.derive_into_py(s))?
+}
+
+priv fn show(what: str, plan: std.meta.DerivePlan) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let outcome = match plan {
         .Refuse { field, reason } => "refused: $field: $reason"
         .Items { items, .. } => "${items.len()} items"
+        .Emit { fns, .. } => "${fns.len()} functions"
         _ => "something else"
     }
     std.sys.Stdio.write_out("$what: $outcome\n")?
@@ -124,7 +168,11 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     )?
     derive("detached", [operation("a", [], [], [DETACH]), operation("b", [], [], [FAULT])])?
 
-    show("not a service", schema(.Other))?
+    let rest = parameter("p", [set("args")])
+    let others = parameter("r", [set("kwargs")])
+    derive("all others", [operation("a", [rest.clone(), parameter("q", []), others.clone()], [], [])])?
+
+    show("not a service", py.derive_module(schema(.Other)))?
     let changed = parameter("p", [])
     changed.convention = .Inout
     derive("changed argument", [operation("a", [changed], [], [])])?
@@ -132,4 +180,13 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     derive("missing default", [operation("a", [parameter("p", [default("1")]), parameter("q", [])], [], [])])?
     derive("not an error", [operation("a", [], [NOT_AN_ERROR], [])])?
     derive("same name twice", [operation("a", [], [FAULT, OTHER_FAULT], [])])?
+    derive("default of args", [operation("a", [parameter("p", [set("args"), default("1")])], [], [])])?
+    derive("args after keyword", [operation("a", [parameter("p", [set("keyword_only")]), rest], [], [])])?
+    derive("kwargs before another", [operation("a", [others, parameter("p", [])], [], [])])?
+
+    let fields: Vec<std.meta.Field> = [field("a"), field("b")]
+    convert("struct", .Struct { linear: false, fields: fields.clone() }, [])?
+    convert("struct of keys", .Struct { linear: false, fields: fields.clone() }, [set("keys")])?
+    convert("enum", .Enum { linear: false, variants: odd() }, [])?
+    convert("neither", .Other, [])?
 }

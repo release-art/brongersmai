@@ -1,0 +1,197 @@
+/// Conversions of lists, tuples, sets and dicts.
+namespace py
+
+/// Take the value of a part out of `parts` and convert it. `place` says where it was, for the error message.
+pub fn py.internal.part<T: FromPy>(mut parts: Vec<Val>, index: u64, place: str) -> T fails { Mismatch } {
+    try {
+        T.from_val(std.mem.replace(mut parts[index], .None))?
+    } catch {
+        Mismatch.Type(name) => inside(place, .Type(name))?
+        Mismatch.Range(name) => inside(place, .Range(name))?
+        Mismatch.Value(text) => inside(place, .Value(text))?
+        Mismatch.Inside(deeper, why) => inside(place, .Inside(deeper, why))?
+    }
+}
+
+priv fn inside<T>(place: str, move why: Mismatch) -> T fails { Mismatch } {
+    fail Mismatch.Inside(place.clone(), Box.new(move why))
+}
+
+impl<T: FromPy> FromPy for Vec<T> {
+    fn from_val(move v: Val) -> Vec<T> fails { Mismatch } {
+        let items = match move v { .List(items) => items, _ => fail Mismatch.Type("a sequence") }
+        let out: Vec<T> = Vec.with_capacity(items.len())
+        for i in 0..items.len() { out.push(py.internal.part(mut items, i, "item $i")?) }
+        out
+    }
+    fn want() -> Want { .List({ => T.want() }) }
+}
+
+impl<T: FromPy + Eq + Hash> FromPy for Set<T> {
+    fn from_val(move v: Val) -> Set<T> fails { Mismatch } {
+        let items = match move v { .Set(items) => items, _ => fail Mismatch.Type("set") }
+        let out: Set<T> = Set.with_capacity(items.len())
+        for i in 0..items.len() { let _ = out.insert(py.internal.part(mut items, i, "an item")?) }
+        out
+    }
+    fn want() -> Want { .Set({ => FromPy.want<T>() }) }
+}
+
+impl<K: FromPy + Eq + Hash, V: FromPy> FromPy for Map<K, V> {
+    fn from_val(move v: Val) -> Map<K, V> fails { Mismatch } {
+        let pairs = match move v { .Dict(pairs) => pairs, _ => fail Mismatch.Type("dict") }
+        let out: Map<K, V> = Map.with_capacity(pairs.len())
+        for (key, value) in move pairs {
+            let parts: Vec<Val> = [key, value]
+            let _ = out.insert(py.internal.part(mut parts, 0, "a key")?, py.internal.part(mut parts, 1, "a value")?)
+        }
+        out
+    }
+    fn want() -> Want { .Dict({ => FromPy.want<K>() }, { => V.want() }) }
+}
+
+impl<T: IntoPy> IntoPy for Vec<T> {
+    fn into_val(move v: Vec<T>) -> Val { .List([T.into_val(move x) for x in move v]) }
+}
+
+impl<T: IntoPy + Clone> IntoPy for Set<T> {
+    fn into_val(move v: Set<T>) -> Val { .Set([IntoPy.into_val<T>(move x) for x in move v.items()]) }
+}
+
+impl<K: IntoPy, V: IntoPy> IntoPy for Map<K, V> {
+    fn into_val(move v: Map<K, V>) -> Val {
+        .Dict([(K.into_val(move key), V.into_val(move value)) for (key, value) in move v.into_entries()])
+    }
+}
+
+/// The items of a tuple of `count`.
+priv fn tuple(move v: Val, count: u64) -> Vec<Val> fails { Mismatch } {
+    match move v {
+        .Tuple(items) if items.len() == count => items
+        .Tuple(items) => fail Mismatch.Value("expected a tuple of $count, got one of ${items.len()}")
+        _ => fail Mismatch.Type("tuple")
+    }
+}
+
+impl<A: FromPy> FromPy for (A,) {
+    fn from_val(move v: Val) -> (A,) fails { Mismatch } {
+        let items = tuple(move v, 1)?
+        (py.internal.part(mut items, 0, "item 0")?,)
+    }
+    fn want() -> Want { .Tuple([{ => A.want() }]) }
+}
+
+impl<A: FromPy, B: FromPy> FromPy for (A, B) {
+    fn from_val(move v: Val) -> (A, B) fails { Mismatch } {
+        let items = tuple(move v, 2)?
+        (py.internal.part(mut items, 0, "item 0")?, py.internal.part(mut items, 1, "item 1")?)
+    }
+    fn want() -> Want { .Tuple([{ => A.want() }, { => B.want() }]) }
+}
+
+impl<A: FromPy, B: FromPy, C: FromPy> FromPy for (A, B, C) {
+    fn from_val(move v: Val) -> (A, B, C) fails { Mismatch } {
+        let items = tuple(move v, 3)?
+        (
+            py.internal.part(mut items, 0, "item 0")?,
+            py.internal.part(mut items, 1, "item 1")?,
+            py.internal.part(mut items, 2, "item 2")?,
+        )
+    }
+    fn want() -> Want { .Tuple([{ => A.want() }, { => B.want() }, { => C.want() }]) }
+}
+
+impl<A: FromPy, B: FromPy, C: FromPy, D: FromPy> FromPy for (A, B, C, D) {
+    fn from_val(move v: Val) -> (A, B, C, D) fails { Mismatch } {
+        let items = tuple(move v, 4)?
+        (
+            py.internal.part(mut items, 0, "item 0")?,
+            py.internal.part(mut items, 1, "item 1")?,
+            py.internal.part(mut items, 2, "item 2")?,
+            py.internal.part(mut items, 3, "item 3")?,
+        )
+    }
+    fn want() -> Want { .Tuple([{ => A.want() }, { => B.want() }, { => C.want() }, { => D.want() }]) }
+}
+
+impl<A: FromPy, B: FromPy, C: FromPy, D: FromPy, E: FromPy> FromPy for (A, B, C, D, E) {
+    fn from_val(move v: Val) -> (A, B, C, D, E) fails { Mismatch } {
+        let items = tuple(move v, 5)?
+        (
+            py.internal.part(mut items, 0, "item 0")?,
+            py.internal.part(mut items, 1, "item 1")?,
+            py.internal.part(mut items, 2, "item 2")?,
+            py.internal.part(mut items, 3, "item 3")?,
+            py.internal.part(mut items, 4, "item 4")?,
+        )
+    }
+    fn want() -> Want { .Tuple([{ => A.want() }, { => B.want() }, { => C.want() }, { => D.want() }, { => E.want() }]) }
+}
+
+impl<A: FromPy, B: FromPy, C: FromPy, D: FromPy, E: FromPy, F: FromPy> FromPy for (A, B, C, D, E, F) {
+    fn from_val(move v: Val) -> (A, B, C, D, E, F) fails { Mismatch } {
+        let items = tuple(move v, 6)?
+        (
+            py.internal.part(mut items, 0, "item 0")?,
+            py.internal.part(mut items, 1, "item 1")?,
+            py.internal.part(mut items, 2, "item 2")?,
+            py.internal.part(mut items, 3, "item 3")?,
+            py.internal.part(mut items, 4, "item 4")?,
+            py.internal.part(mut items, 5, "item 5")?,
+        )
+    }
+    fn want() -> Want {
+        .Tuple([{ => A.want() }, { => B.want() }, { => C.want() }, { => D.want() }, { => E.want() }, { => F.want() }])
+    }
+}
+
+impl<A: IntoPy> IntoPy for (A,) {
+    fn into_val(move v: (A,)) -> Val {
+        let (a,) = move v
+        .Tuple([A.into_val(move a)])
+    }
+}
+
+impl<A: IntoPy, B: IntoPy> IntoPy for (A, B) {
+    fn into_val(move v: (A, B)) -> Val {
+        let (a, b) = move v
+        .Tuple([A.into_val(move a), B.into_val(move b)])
+    }
+}
+
+impl<A: IntoPy, B: IntoPy, C: IntoPy> IntoPy for (A, B, C) {
+    fn into_val(move v: (A, B, C)) -> Val {
+        let (a, b, c) = move v
+        .Tuple([A.into_val(move a), B.into_val(move b), C.into_val(move c)])
+    }
+}
+
+impl<A: IntoPy, B: IntoPy, C: IntoPy, D: IntoPy> IntoPy for (A, B, C, D) {
+    fn into_val(move v: (A, B, C, D)) -> Val {
+        let (a, b, c, d) = move v
+        .Tuple([A.into_val(move a), B.into_val(move b), C.into_val(move c), D.into_val(move d)])
+    }
+}
+
+impl<A: IntoPy, B: IntoPy, C: IntoPy, D: IntoPy, E: IntoPy> IntoPy for (A, B, C, D, E) {
+    fn into_val(move v: (A, B, C, D, E)) -> Val {
+        let (a, b, c, d, e) = move v
+        .Tuple([A.into_val(move a), B.into_val(move b), C.into_val(move c), D.into_val(move d), E.into_val(move e)])
+    }
+}
+
+impl<A: IntoPy, B: IntoPy, C: IntoPy, D: IntoPy, E: IntoPy, F: IntoPy> IntoPy for (A, B, C, D, E, F) {
+    fn into_val(move v: (A, B, C, D, E, F)) -> Val {
+        let (a, b, c, d, e, f) = move v
+        .Tuple(
+            [
+                A.into_val(move a),
+                B.into_val(move b),
+                C.into_val(move c),
+                D.into_val(move d),
+                E.into_val(move e),
+                F.into_val(move f),
+            ],
+        )
+    }
+}

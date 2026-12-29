@@ -1,4 +1,4 @@
-"""The gates for the C shim and the bridge's Blood code: `test_functions.py`, run again on instrumented builds."""
+"""The gates for the C shim and the bridge's Blood code: the extensions' tests, run again on instrumented builds."""
 
 import json
 import os
@@ -20,6 +20,7 @@ TESTS = (
     "-m",
     "pytest",
     "tests/test_functions.py",
+    "tests/test_objects.py",
     "-o",
     "addopts=",
     "--import-mode=importlib",
@@ -102,5 +103,5 @@ def test_every_line_of_the_bridge_in_blood_runs(
         for path, file in run.files.items():
             if path.parent == (folder / "py").resolve():
                 missed[path.name] = missed.get(path.name, file.missed) & file.missed
-    assert set(missed) == {"convert.blood", "module.blood"}
+    assert set(missed) == {"containers.blood", "convert.blood", "derive.blood", "module.blood", "object.blood"}
     assert not any(missed.values()), {name: sorted(lines) for name, lines in missed.items()}

@@ -1,25 +1,23 @@
 """What Python sees of a Blood extension's functions. `test_shim.py` runs all of this again under each C gate."""
 
-import gc
 import importlib
 import importlib.util
 import inspect
 import os
 import pickle
-import resource
 import subprocess
 import sys
 import textwrap
 import threading
 import time
-import tracemalloc
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from types import ModuleType
-from typing import Any
 
 import pytest
+
+from tests.memory import attempt, attempt_but_memory, check_that_nothing_is_kept, fails_without_memory
 
 INTEGERS = {
     "echo_i8": (-(2**7), 2**7 - 1),
@@ -344,7 +342,9 @@ def test_using_python_without_the_gil_is_an_exception(misuse: ModuleType) -> Non
 
 def test_an_object_cannot_be_used_after_its_call(misuse: ModuleType) -> None:
     for handle in (0, 1, 2**40, 2**64 - 1):
-        with pytest.raises(ReferenceError, match=r"^Blood used a Python object after the call it belonged to$"):
+        with pytest.raises(
+            ReferenceError, match=r"^Blood used a Python object after the call or frame it belonged to$"
+        ):
             misuse.use_too_late(handle)
     with pytest.raises(ReferenceError):
         misuse.use_undefined()
@@ -352,7 +352,7 @@ def test_an_object_cannot_be_used_after_its_call(misuse: ModuleType) -> None:
 
 def test_raw_operations_stay_inside_their_memory(misuse: ModuleType) -> None:
     assert misuse.copy_wrongly("text", 9) == b"\7" * 104
-    with pytest.raises(SystemError):
+    with pytest.raises(TypeError, match=r"^expected int, got NoneType$"):
         misuse.refuse_wrongly()
     with pytest.raises(IndexError):
         misuse.raise_undefined()
@@ -381,13 +381,6 @@ def test_a_call_can_hold_many_objects_but_not_endlessly_many(misuse: ModuleType)
 # Memory
 
 
-def _attempt(function: Callable[..., object], *arguments: object) -> None:
-    try:
-        function(*arguments)
-    except BaseException as error:  # the calls under test fail in every way there is
-        assert not isinstance(error, KeyboardInterrupt)
-
-
 def test_calls_keep_no_references_and_no_memory(sink: ModuleType) -> None:
     text, data, index = "text " * 2_000, b"data " * 2_000, Index(lambda: 7)
     calls: list[tuple[Callable[..., object], tuple[object, ...]]] = [
@@ -405,75 +398,32 @@ def test_calls_keep_no_references_and_no_memory(sink: ModuleType) -> None:
     def run(times: int) -> None:
         for _ in range(times):
             for function, arguments in calls:
-                _attempt(function, *arguments)
+                attempt(function, *arguments)
 
-    run(100)
-    before = [sys.getrefcount(value) for value in (text, data, index)]
-    nones = sys.getrefcount(None)
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    tracemalloc.start()
-    run(100)
-    gc.collect()
-    traced, _ = tracemalloc.get_traced_memory()
-    run(12_000)
-    gc.collect()
-    grown = tracemalloc.get_traced_memory()[0] - traced
-    tracemalloc.stop()
-    assert [sys.getrefcount(value) for value in (text, data, index)] == before
-    assert abs(sys.getrefcount(None) - nones) < 1_000  # not exact, as everything uses it
-    assert grown < 10_000
-    unit = 1 if sys.platform == "darwin" else 1024
-    assert (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - peak) * unit < 50_000_000
+    check_that_nothing_is_kept(run, (text, data, index))
 
 
 def test_traps_keep_no_python_references(sink: ModuleType) -> None:
     text = "text " * 10
     before = sys.getrefcount(text)
     for _ in range(1_000):
-        _attempt(sink.trap, text)
-        _attempt(sink.trap_detached, text)
+        attempt(sink.trap, text)
+        attempt(sink.trap_detached, text)
     assert sys.getrefcount(text) == before
-
-
-def _fails_without_memory(run: Callable[[], object], allocation: int) -> bool:
-    """Run something with one allocation failing, counted from its start. Returns whether it raised MemoryError."""
-    testcapi: Any = importlib.import_module("_testcapi")
-    gc.disable()  # so that only this runs without memory, and not coverage, which would crash
-    trace = sys.gettrace()
-    sys.settrace(None)
-    testcapi.set_nomemory(allocation, allocation + 1)
-    try:
-        run()
-    except MemoryError:
-        return True
-    finally:
-        testcapi.remove_mem_hooks()
-        sys.settrace(trace)
-        gc.enable()
-    return False
 
 
 def test_a_call_that_runs_out_of_memory_raises_memory_error(sink: ModuleType, misuse: ModuleType) -> None:
     numbers = range(17)
     calls: list[Callable[[], object]] = [
         lambda: sink.echo_str("text"),
-        lambda: _attempt_but_memory(sink.echo_str, 5),
-        lambda: _attempt_but_memory(sink.echo_i8, 500),
-        lambda: _attempt_but_memory(sink.check, "text", 1),
+        lambda: attempt_but_memory(sink.echo_str, 5),
+        lambda: attempt_but_memory(sink.echo_i8, 500),
+        lambda: attempt_but_memory(sink.check, "text", 1),
         lambda: misuse.many(*numbers),
         lambda: misuse.hoard(20),
     ]
     for call in calls:
-        assert sum(_fails_without_memory(call, allocation) for allocation in range(40)) > 0
-
-
-def _attempt_but_memory(function: Callable[..., object], *arguments: object) -> None:
-    try:
-        function(*arguments)
-    except MemoryError:
-        raise
-    except Exception:
-        return
+        assert sum(fails_without_memory(call, allocation) for allocation in range(40)) > 0
 
 
 def _fresh(extensions: Path, name: str) -> ModuleType:
@@ -486,14 +436,14 @@ def test_an_import_that_runs_out_of_memory_raises_memory_error(
     extensions: Path, sink: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Python code can crash Python itself when memory runs out, so read the defaults without any.
-    defaults = {"'it\\'s, (c)'": "it's, (c)", "None": None}
+    defaults = {"'it\\'s, (c)'": "it's, (c)", "None": None, "0": 0}
     monkeypatch.setattr("ast.literal_eval", defaults.__getitem__)
     execute: Callable[[ModuleType], object] = importlib.import_module("_imp").exec_dynamic
     attempts = 3_000
     failures = 0
     for allocation in range(attempts):
         module = _fresh(extensions, "kitchen_sink")
-        failures += _fails_without_memory(partial(execute, module), allocation)
+        failures += fails_without_memory(partial(execute, module), allocation)
     assert 200 < failures < attempts
     assert sink.echo_i64(1) == 1
 

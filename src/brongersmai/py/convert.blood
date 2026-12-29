@@ -16,8 +16,43 @@ pub enum Val {
     Float(f64),
     Str(str),
     Bytes(std.bytes.Bytes),
-    /// An object of any other type.
+    /// A list, or any other sequence.
+    List(Vec<Val>),
+    Tuple(Vec<Val>),
+    Set(Vec<Val>),
+    Dict(Vec<(Val, Val)>),
+    /// The attributes that [[Want]] asked for, in its order.
+    Fields(Vec<Val>),
+    /// The value read in each way that [[Want]] asked for.
+    Ways(Vec<Val>),
+    /// The object itself.
+    Object(Object),
+    /// An object of any other type than wanted.
     Other,
+}
+
+/// How to copy a Python object into a [[Val]]. Python can't be asked for more while [[FromPy]] runs.
+///
+/// A part is a function, `{ => T.want() }`, so that a type can contain itself.
+pub enum Want {
+    /// `None`, a number, a `str` or `bytes`.
+    Value,
+    /// The object itself, whatever it is.
+    Object,
+    /// The object itself, or `None`.
+    ObjectOrNone,
+    /// Any sequence but a `str`, as a `List`.
+    List(fn() -> Want),
+    /// A `tuple`, its items in turn.
+    Tuple(Vec<fn() -> Want>),
+    Set(fn() -> Want),
+    Dict(fn() -> Want, fn() -> Want),
+    /// An object's attributes, as `Fields`.
+    Attributes(Vec<str>, Vec<fn() -> Want>),
+    /// A dict's values by these keys, as `Fields`.
+    Keys(Vec<str>, Vec<fn() -> Want>),
+    /// Each of these, as `Ways`.
+    Any(Vec<Want>),
 }
 
 /// Why a [[Val]] can't become a Blood value.
@@ -28,14 +63,48 @@ pub enum Mismatch {
     Range(str),
     /// Anything else, with a message for the `ValueError`.
     Value(str),
+    /// Something in it is wrong: where, and why.
+    Inside(str, Box<Mismatch>),
+}
+
+/// Settings for `@py.FromPy(..)` and `@py.IntoPy(..)`.
+pub struct Convert.Attrs {
+    /// On a field: its name in Python.
+    pub name: str = ""
+    /// On a struct, for `FromPy`: read a dict's keys instead of an object's attributes.
+    pub keys: bool = false
 }
 
 /// A type that a Python argument can become.
+///
+/// Derived for a struct, it reads an object's attributes. Derived for an enum, it takes the first variant that fits: one
+/// without fields is its name as a `str`, one with a single unnamed field is that field's value, one with several is a
+/// `tuple`, and one with named fields is an object with those attributes.
+@deriver(
+    derive_from_py,
+    attrs: Convert.Attrs,
+    uses: [
+        Want,
+        Parts,
+        py.internal.want,
+        py.internal.lazily,
+        py.internal.parts,
+        py.internal.inner,
+        py.internal.take,
+        py.internal.is,
+        py.internal.refuse,
+    ],
+)
 pub trait FromPy {
     fn from_val(move v: Val) -> Self fails { Mismatch }
+    fn want() -> Want { .Value }
 }
 
 /// A type that can be returned to Python.
+///
+/// Derived for a struct, it makes a dict. Derived for an enum, it makes what [[FromPy]] reads, with a dict for named
+/// fields.
+@deriver(derive_into_py, attrs: Convert.Attrs, uses: [Val, py.internal.val, py.internal.entry])
 pub trait IntoPy {
     fn into_val(move v: Self) -> Val
 }
@@ -141,7 +210,11 @@ impl<T: FromPy> FromPy for Option<T> {
             Mismatch.Type(name) => fail Mismatch.Type("$name or None")
             Mismatch.Range(name) => fail Mismatch.Range(name)
             Mismatch.Value(text) => fail Mismatch.Value(text)
+            Mismatch.Inside(place, why) => fail Mismatch.Inside(place, why)
         }
+    }
+    fn want() -> Want {
+        match T.want() { .Object => .ObjectOrNone, w => w }
     }
 }
 
@@ -207,14 +280,126 @@ impl<T: IntoPy> IntoPy for Option<T> {
     }
 }
 
+/// Data nested deeper than this is refused: it could contain itself.
+priv const DEEPEST: u64 = 200
+
+/// The containers, as `shim.c` numbers them.
+priv const SEQUENCE: u32 = 0
+priv const TUPLE: u32 = 1
+priv const SET: u32 = 2
+priv const DICT: u32 = 3
+
+/// Copy a Python object into Blood. `held` becomes true if the copy refers to an object, which must then be kept.
+priv fn load(object: u64, want: Want, depth: u64, mut held: bool) -> Val needs { Python } fails { Raised } {
+    if depth == DEEPEST { return refuse(object, 2, "nested too deeply")? }
+    match want {
+        .Value => load_value(object)?
+        .Object => {
+            held = true
+            .Object(Object { handle: object })
+        }
+        .ObjectOrNone => if Python.is_none(object) == 1 { .None } else { load(object, .Object, depth, mut held)? }
+        .List(item) => load_items(object, SEQUENCE, [item], depth, mut held)?
+        .Tuple(items) => load_items(object, TUPLE, items, depth, mut held)?
+        .Set(item) => load_items(object, SET, [item], depth, mut held)?
+        .Dict(key, value) => load_items(object, DICT, [key, value], depth, mut held)?
+        .Attributes(names, wants) => {
+            let fields: Vec<Val> = []
+            for i in 0..names.len() {
+                let field = checked(Python.attribute(object, std.bytes.of_str(names[i])))?
+                fields.push(load_part(field, field, wanted(wants, i), depth, mut held)?)
+            }
+            .Fields(fields)
+        }
+        .Keys(names, wants) => {
+            let fields: Vec<Val> = []
+            for i in 0..names.len() {
+                let key = checked(Python.str(std.bytes.of_str(names[i])))?
+                fields.push(load_part(key, checked(Python.at(object, key))?, wanted(wants, i), depth, mut held)?)
+            }
+            .Fields(fields)
+        }
+        .Any(wants) => {
+            let ways: Vec<Val> = []
+            for way in wants { ways.push(load_way(object, way, depth, mut held)) }
+            .Ways(ways)
+        }
+    }
+}
+
+/// Fail if an operation that makes an object did.
+priv fn checked(handle: u64) -> u64 fails { Raised } {
+    if handle == 0 { fail Raised {} }
+    handle
+}
+
+/// Copy part of an object, then release what was made for it, from `first` on, unless it is still needed.
+priv fn load_part(first: u64, object: u64, want: Want, depth: u64, mut held: bool) -> Val
+    needs { Python }
+    fails { Raised } {
+    let holds = false
+    let part = load(object, want, depth + 1, mut holds)?
+    if holds { held = true } else { Python.release(first) }
+    part
+}
+
+priv fn wanted(wants: Vec<fn() -> Want>, index: u64) -> Want {
+    let want = wants[index]
+    want()
+}
+
+/// Copy an object in one of several ways. An exception only means that it is not this one.
+priv fn load_way(object: u64, want: Want, depth: u64, mut held: bool) -> Val needs { Python } {
+    try { load_part(checked(Python.none())?, object, want, depth, mut held)? } catch {
+        Raised {} => {
+            let _ = Python.caught()
+            .Other
+        }
+    }
+}
+
+priv fn load_items(object: u64, kind: u32, wants: Vec<fn() -> Want>, depth: u64, mut held: bool) -> Val
+    needs { Python }
+    fails { Raised } {
+    let items: u64 = 0
+    let count: u64 = 0
+    match Python.items(object, kind, mut items, mut count) {
+        0 => fail Raised {}
+        1 => ()
+        _ => return if Python.is_none(object) == 1 { .None } else { .Other }
+    }
+    let holds = false
+    let out: Vec<Val> = []
+    let pairs: Vec<(Val, Val)> = []
+    if kind == DICT {
+        for i in 0..count {
+            let pair = checked(Python.item(items, i))?
+            let key = checked(Python.item(pair, 0))?
+            let key_val = load_part(key, key, wanted(wants, 0), depth, mut holds)?
+            let value = checked(Python.item(pair, 1))?
+            pairs.push((key_val, load_part(value, value, wanted(wants, 1), depth, mut holds)?))
+            if !holds { Python.release(pair) }
+        }
+    } else if kind == TUPLE && count != wants.len() {
+        // Its length is all that matters: it is refused.
+        for _ in 0..count { out.push(.Other) }
+    } else {
+        for i in 0..count {
+            let item = checked(Python.item(items, i))?
+            out.push(load_part(item, item, wanted(wants, if kind == TUPLE { i } else { 0 }), depth, mut holds)?)
+        }
+    }
+    if holds { held = true } else { Python.release(items) }
+    match kind { SEQUENCE => .List(out), TUPLE => .Tuple(out), SET => .Set(out), _ => .Dict(pairs) }
+}
+
 priv fn copy (object: u64, size: u64) -> std.bytes.Bytes needs { Python } {
     let out: Vec<u8> = Vec.filled(size, 0)
     Python.copy(object, mut out)
     std.bytes.Bytes.from_vec(move out)
 }
 
-/// Copy a Python object into Blood.
-priv fn load(object: u64) -> Val needs { Python } fails { Raised } {
+priv fn load_value(object: u64) -> Val needs { Python } fails { Raised } {
     let word: u64 = 0
     match Python.load(object, mut word) {
         0 => fail Raised {}
@@ -230,28 +415,74 @@ priv fn load(object: u64) -> Val needs { Python } fails { Raised } {
     }
 }
 
-/// Make a Python object. The handle is 0 on failure.
-priv fn store(v: Val) -> u64 needs { Python } {
+/// Make a Python object.
+priv fn store(v: Val) -> u64 needs { Python } fails { Raised } {
     match v {
-        .None | .Other => Python.none()
-        .Bool(b) => Python.bool(if b { 1 } else { 0 })
-        .Int(n) => Python.int(n)
-        .Uint(n) => Python.uint(n)
-        .Huge(x) | .Float(x) => Python.float(x)
-        .Str(s) => Python.str(std.bytes.of_str(s))
-        .Bytes(b) => Python.bytes(b.view_of())
+        .None | .Fields(_) | .Ways(_) | .Other => checked(Python.none())?
+        .Bool(b) => checked(Python.bool(if b { 1 } else { 0 }))?
+        .Int(n) => checked(Python.int(n))?
+        .Uint(n) => checked(Python.uint(n))?
+        .Huge(x) | .Float(x) => checked(Python.float(x))?
+        .Str(s) => checked(Python.str(std.bytes.of_str(s)))?
+        .Bytes(b) => checked(Python.bytes(b.view_of()))?
+        .Object(object) => object.handle
+        .List(items) => store_items(SEQUENCE, items)?
+        .Set(items) => store_items(SET, items)?
+        .Tuple(items) => {
+            let list = store_items(SEQUENCE, items)?
+            succeed(Python.freeze(list))?
+            list
+        }
+        .Dict(pairs) => {
+            let dict = checked(Python.container(DICT))?
+            for pair in pairs {
+                let first = checked(Python.none())?
+                let key = store(pair.0)?
+                succeed(Python.add(dict, key, store(pair.1)?))?
+                Python.release(first)
+            }
+            dict
+        }
     }
 }
 
-/// Convert an argument.
-pub fn py.internal.arg<T: FromPy>(object: u64) -> T needs { Python } fails { Raised } {
+priv fn store_items(kind: u32, items: Vec<Val>) -> u64 needs { Python } fails { Raised } {
+    let container = checked(Python.container(kind))?
+    for v in items {
+        let first = checked(Python.none())?
+        succeed(Python.add(container, store(v)?, 0))?
+        Python.release(first)
+    }
+    container
+}
+
+/// Fail if an operation that returns 1 or 0 did.
+priv fn succeed(done: u32) fails { Raised } { if done == 0 { fail Raised {} } }
+
+/// Convert a Python object, or fail with an exception that says what is wrong with it.
+priv fn convert<T: FromPy>(object: u64) -> T needs { Python } fails { Raised } {
+    let held = false
     try {
-        T.from_val(load(object)?)?
+        T.from_val(load(object, T.want(), 0, mut held)?)?
     } catch {
         Raised {} => fail Raised {}
         Mismatch.Type(name) => refuse(object, 0, name)?
         Mismatch.Range(name) => refuse(object, 1, "out of range for $name")?
         Mismatch.Value(text) => refuse(object, 2, text)?
+        Mismatch.Inside(place, why) => {
+            let (code, text) = explain(place, why.view())
+            refuse(object, code, text)?
+        }
+    }
+}
+
+/// What is wrong inside a value, as `Python.refuse` takes it.
+priv fn explain(place: str, why: Mismatch) -> (u32, str) {
+    match why {
+        .Type(name) => (3, "$place: expected $name")
+        .Range(name) => (1, "$place: out of range for $name")
+        .Value(text) => (2, "$place: $text")
+        .Inside(deeper, cause) => explain("$place, $deeper", cause.view())
     }
 }
 
@@ -260,8 +491,13 @@ priv fn refuse<T>(object: u64, why: u32, text: str) -> T needs { Python } fails 
     fail Raised {}
 }
 
-/// Convert a result.
-pub fn py.internal.ret<T: IntoPy>(move v: T) -> u64 needs { Python } { store(T.into_val(move v)) }
+/// Convert an argument.
+pub fn py.internal.arg<T: FromPy>(object: u64) -> T needs { Python } fails { Raised } { convert(object)? }
+
+/// Convert a result. Returns 0 on failure.
+pub fn py.internal.ret<T: IntoPy>(move v: T) -> u64 needs { Python } {
+    try { store(T.into_val(move v))? } catch { Raised {} => 0 }
+}
 
 /// Fail with the operation's error number `index`.
 pub fn py.internal.raise<E: Show>(index: u64, error: E) -> u64 needs { Python } {

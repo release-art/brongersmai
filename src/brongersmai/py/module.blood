@@ -9,6 +9,10 @@ pub struct Module.Attrs {
     pub positional_only: bool = false
     /// On a parameter: it must be passed by keyword. So must the parameters after it.
     pub keyword_only: bool = false
+    /// On a parameter: it takes all other positional arguments, like `*args`. Its type is a `Vec`.
+    pub args: bool = false
+    /// On the last parameter: it takes all other keyword arguments, like `**kwargs`. Its type is a `Map` by `str`.
+    pub kwargs: bool = false
     /// On an error: the built-in exception that its class derives from.
     pub base: str = "Exception"
 }
@@ -63,6 +67,19 @@ priv fn signature(params: Vec<std.meta.ParamSig>) -> Signature fails { std.meta.
         let p = params[i]
         if p.convention is .Inout { fail refusal(p.name, "a Python function can't change its argument: remove `mut`") }
         let default = std.meta.attr_str(p.attrs, "default", "")?
+        let args = std.meta.attr_bool(p.attrs, "args")?
+        if args || std.meta.attr_bool(p.attrs, "kwargs")? {
+            if i < positional || !default.is_empty() {
+                fail refusal(p.name, "`args` and `kwargs` can't be `positional_only` or have a `default`")
+            }
+            if args && keyword { fail refusal(p.name, "`args` must come before the parameters passed by keyword") }
+            if !args && i + 1 < params.len() { fail refusal(p.name, "`kwargs` must be the last parameter") }
+            if args { keyword = true }
+            let name = if args { "*${p.name}" } else { "**${p.name}" }
+            words.push(name.clone())
+            put(mut spec, [name, ""])
+            continue
+        }
         if !keyword && std.meta.attr_bool(p.attrs, "keyword_only")? {
             if i < positional { fail refusal(p.name, "a parameter can't be both `positional_only` and `keyword_only`") }
             keyword = true
