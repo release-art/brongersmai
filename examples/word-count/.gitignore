@@ -1,0 +1,10 @@
+__pycache__/
+*.egg-info/
+*.so
+build/
+dist/
+wheelhouse/
+# The stubs that an editable install writes
+*.pyi
+py.typed
+THIRD-PARTY-LICENSES.txt

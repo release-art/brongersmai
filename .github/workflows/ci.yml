@@ -47,9 +47,8 @@ jobs:
         with:
           path: |
             .blood/dist
-            .blood/version
             .blood/source
-          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bin/get-blood.sh') }}
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bin/get-blood.sh', 'examples/word-count/install-blood.sh') }}
 
       - name: Install Blood, LLVM's tools and a debug build of Python
         run: |

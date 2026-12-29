@@ -1,5 +1,6 @@
 """Build a Blood package into a Python extension module with setuptools."""
 
+import os
 import re
 import shutil
 import subprocess
@@ -22,6 +23,7 @@ _HIDE_SYMBOLS = ["-Wl,--exclude-libs,ALL"] if sys.platform == "linux" else []
 _HERE = Path(__file__).parent
 _SHIM = _HERE / "shim.c"
 _BRIDGE = _HERE / "py"
+_LICENCES = _HERE / "THIRD-PARTY-LICENSES.txt"
 
 
 class Error(Exception):
@@ -80,16 +82,17 @@ class build_ext(_build_ext):  # noqa: N801  setuptools' own name, which the user
             # Python from python.org builds for both of macOS's processors, and Blood for one.
             self.compiler.compiler_so = _without_x86(self.compiler.compiler_so)
             self.compiler.linker_so = _without_x86(self.compiler.linker_so)
-            self._write_stubs(ext, workspace)
+            self._write_companions(ext, workspace)
         super().build_extension(ext)
 
-    def _write_stubs(self, ext: BloodExtension, workspace: Path) -> None:
-        """Write the type stubs next to the extension, in the folder where Python would look for a package."""
+    def _write_companions(self, ext: BloodExtension, workspace: Path) -> None:
+        """Write the type stubs and the licences next to the extension, in the folder where a package would be."""
         folder = Path(self.get_ext_fullpath(ext.name)).parent / ext.name.rpartition(".")[2]
         folder.mkdir(parents=True, exist_ok=True)
         for name, text in stubs(ext.name, _run_blood(workspace, "run", "glue.main").decode()).items():
             (folder / f"{name or '__init__'}.pyi").write_text(text)
         (folder / "py.typed").touch()
+        shutil.copy(_LICENCES, folder)
 
     def get_ext_filename(self, fullname: str) -> str:
         """Name the file so that every Python can import it: 3.15 adds its platform, which older ones don't know."""
@@ -208,7 +211,9 @@ def _run_blood(workspace: Path, *arguments: str | Path) -> bytes:
     blood = shutil.which("blood")
     if blood is None:
         raise BuildError(f"the Blood compiler is not on PATH: install Blood {BLOOD_VERSION}")
-    done = subprocess.run([blood, *arguments], cwd=workspace, check=False, stdout=subprocess.PIPE)
+    # Blood builds for recent processors by default, which would crash on others that a wheel says it supports.
+    environment = {"BLOOD_CPU": "generic", **os.environ}
+    done = subprocess.run([blood, *arguments], cwd=workspace, env=environment, check=False, stdout=subprocess.PIPE)
     if done.returncode != 0:
         raise BuildError("the Blood code did not compile: the compiler's messages are above")
     return done.stdout
