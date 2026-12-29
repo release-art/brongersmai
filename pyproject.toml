@@ -59,7 +59,7 @@ fallback_version = "0.0.0"
 [tool.pdm.scripts]
 test = {composite = ["pytest {args}", "coverage report --fail-under=100 --format=total"], help = "Run the tests in parallel and require 100% line and branch coverage"}
 lint = {composite = ["ruff check", "ruff format --check", "pyright", "bin/lint-blood.sh"], help = "Lint Python with Ruff and Pyright (strict), and Blood with blood lint and blood-style"}
-autoformat = {composite = ["ruff format", "ruff check --fix"], help = "Format and auto-fix with Ruff"}
+autoformat = {composite = ["ruff format", "ruff check --fix", "bin/format-blood.sh"], help = "Format and auto-fix Python with Ruff, and format Blood with blood-style"}
 
 [tool.ruff]
 target-version = "py311"

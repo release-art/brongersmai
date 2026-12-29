@@ -1,0 +1,52 @@
+/// Which tokens have a space between them, when they are on one line.
+namespace blood_style
+
+/// Nothing at all is between a token and the one before it, which matters in `+=` and `sql"..."`.
+priv fn touches(s: Syntax, i: u64) -> bool {
+    i > 0 && i < s.tokens.len() && s.tokens[i - 1].span.hi == s.tokens[i].span.lo
+}
+
+priv fn spaced(s: Syntax, i: u64) -> bool {
+    if i == 0 || s.suffix[i] || s.prefix[i - 1] { return false }
+    let before = s.tokens[i - 1].kind
+    let after = s.tokens[i].kind
+    match after {
+        .Punct { p: .Comma | .Semi | .Colon | .Question | .RParen | .RBracket } => return false
+        .Punct { p: .RBrace } => return !(before is .Punct { p: .LBrace })
+        .Punct { p: .Range } => return !ends_operand(s, i - 1) && !(before is .Punct { p: .LParen | .LBracket })
+        .Punct { p: .Dot } => return !ends_operand(s, i - 1) && !(before is .Punct { p: .LParen | .LBracket | .Range })
+        .Punct { p: .LParen } => if is_call(s, i) { return false }
+        // `+=`, `..=`
+        .Punct { p: .Assign } => if touches(s, i) && before is .Punct && !ends_operand(s, i - 1) { return false }
+        .Pin | .Quoted => if touches(s, i) && ends_operand(s, i - 1) { return false }
+        _ => ()
+    }
+    match before {
+        .Punct { p: .LParen | .LBracket | .Dot | .Range | .Ellipsis | .At | .Dollar } => false
+        // `..=`
+        .Punct { p: .Assign } => !(touches(s, i - 1) && is_punct(s, i - 2, .Range))
+        _ => true
+    }
+}
+
+/// A `.` or `=` after this token goes on with it, rather than starting something new.
+priv fn ends_operand(s: Syntax, i: u64) -> bool {
+    if is_opener(s.tokens[i].kind) { return false }
+    if s.name[i] || s.suffix[i] || (i > 0 && is_punct(s, i - 1, .Dot)) { return true }
+    match s.tokens[i].kind {
+        .Word | .Number | .Quoted | .Bytes | .CStr | .Char | .Pin | .TypeHead => true
+        .Punct { p: .RParen | .RBracket | .RBrace | .Question } => true
+        _ => false
+    }
+}
+
+/// The opening parenthesis holds the arguments or parameters of what is before it.
+priv fn is_call(s: Syntax, open: u64) -> bool {
+    if open == 0 || s.tokens[open].newline { return false }
+    match s.tokens[open - 1].kind {
+        // `test "title" (x: u64)`
+        .Quoted => false
+        .Keyword { k: .Fn | .Continue } | .ExprHead { k: .Scope | .WithTimeout } => true
+        _ => ends_operand(s, open - 1)
+    }
+}

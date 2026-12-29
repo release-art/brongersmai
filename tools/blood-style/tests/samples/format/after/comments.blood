@@ -1,0 +1,27 @@
+// The licence.
+
+/// What the file is for.
+namespace shop // here
+
+// Two blank lines come before this.
+/// The documentation.
+pub fn total(
+    // the first
+    a: u64,
+    b: u64, // the last
+) -> u64 {
+    // indented too far
+
+    a // no comma here
+        // still in the block
+        + b
+    // before the brace
+}
+
+enum Kind {
+    /// The first.
+    First
+    Second // trailing
+}
+const X: u64 = 1 // and
+// the end

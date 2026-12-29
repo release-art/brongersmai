@@ -1,0 +1,2 @@
+namespace shop
+fn made() { let e = quote { match $x { $opt.Some { value: v } => v, _ => $missing, ..$arms } } }

@@ -1,7 +1,9 @@
 import fcntl
+import os
 import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,20 @@ ROOT = Path(__file__).parents[3]
 SAMPLES = Path(__file__).parent / "samples"
 SOURCE = ROOT / ".blood/source"
 _FINDING = re.compile(r"^(?P<file>.+?):(?P<line>\d+):(?P<column>\d+): (?P<rule>[\w-]+): .+$", re.MULTILINE)
+
+
+# Two texts, and the line of the first where they stop being the same code.
+COMPARISONS = [
+    pytest.param("fn a() { b(1, 2) }", "fn a() {\n    b(\n        1,\n        2,\n    )\n}", None, id="layout"),
+    pytest.param("fn a() {}\n// b", "fn a() {}\n// c", 2, id="another comment"),
+    pytest.param("fn a() {}\nfn b() {}", "fn a() {}", 2, id="code gone"),
+    pytest.param("fn a() {}", "fn a() {}\nfn b() {}", 1, id="code added"),
+    pytest.param("fn a() {\n    b(1)\n}", "fn a() {\n    b(1,,)\n}", 2, id="two commas"),
+    pytest.param("fn a() {\n    (1)\n}", "fn a() {\n    (1,)\n}", 2, id="a tuple"),
+    pytest.param("fn a() {\n    b(c)\n}", "fn a() {\n    b\n    (c)\n}", 2, id="two statements"),
+    pytest.param("fn a() {}", 'fn a() { "', 1, id="not Blood"),
+    pytest.param("fn a() {}", "fn a() {,}", 1, id="not Blood with a comma"),
+]
 
 
 @pytest.fixture(scope="session")
@@ -92,11 +108,22 @@ def test_a_file_that_does_not_parse_is_a_finding(blood_style: Path, tmp_path: Pa
     assert _rules_by_line(done.stdout) == {3: {"syntax"}}
 
 
-@pytest.mark.parametrize("arguments", [[], ["check"], ["other", "a.blood"]])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        [],
+        ["check"],
+        ["other", "a.blood"],
+        ["check", "--check", "a.blood"],
+        ["format", "--check"],
+        ["compare", "a.blood"],
+    ],
+)
 def test_wrong_arguments_print_the_usage(blood_style: Path, arguments: list[str]) -> None:
     done = _run(blood_style, *arguments)
 
-    assert (done.returncode, done.stderr) == (2, "usage: blood-style check PATH...\n")
+    assert done.returncode == 2
+    assert done.stderr.startswith("usage: blood-style check PATH...")
 
 
 def test_what_cannot_be_read_is_an_error_and_not_skipped(blood_style: Path, tmp_path: Path) -> None:
@@ -114,30 +141,133 @@ def test_what_cannot_be_read_is_an_error_and_not_skipped(blood_style: Path, tmp_
     assert "closed" in denied.stderr
 
 
-def test_it_reads_all_of_bloods_own_source(blood_style: Path) -> None:
-    folders = [path for path in SOURCE.iterdir() if path.is_dir()]
-    running = [subprocess.Popen([blood_style, "check", path], stdout=subprocess.PIPE, text=True) for path in folders]
+@pytest.mark.parametrize("verb", [["check"], ["format", "--check"]], ids=" ".join)
+def test_it_copes_with_all_of_bloods_own_source(blood_style: Path, verb: list[str]) -> None:
+    files = [str(path) for path in SOURCE.rglob("*.blood")]
+    # More shares than processors, as some take longer. A command line has room for only so many paths.
+    shares = [files[number::64] for number in range(64)]
 
-    output = {path.name: process.communicate()[0] for path, process in zip(folders, running, strict=True)}
+    def run(share: list[str]) -> subprocess.CompletedProcess[str]:
+        return _run(blood_style, *verb, *share)
 
-    assert {process.returncode for process in running} <= {0, 1}
-    refused = [line for text in output.values() for line in text.splitlines() if ": syntax: " in line]
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        done = list(pool.map(run, shares))
+    output = "".join(part.stdout for part in done)
+
+    assert {part.returncode for part in done} <= {0, 1}
+    # Findings of `format` are places where its safety check stopped it.
+    refused = [line for line in output.splitlines() if ": syntax: " in line or ": layout: " in line]
     # Two files of rewrite rules, which aren't Blood code.
     assert all("/releases/migrations/" in line for line in refused), refused
-    assert "compiler/" in output["compiler"], "it found the files"
+    assert "/compiler/own/" in output, "it found the files"
+
+
+@pytest.mark.parametrize("sample", [path.name for path in sorted((SAMPLES / "format/before").iterdir())])
+def test_a_file_is_laid_out_as_its_sample_shows(blood_style: Path, tmp_path: Path, sample: str) -> None:
+    file = tmp_path / sample
+    shutil.copy(SAMPLES / "format/before" / sample, file)
+
+    planned = _run(blood_style, "format", "--check", file)
+
+    assert (planned.returncode, planned.stdout) == (1, f"{file}: would be formatted\n")
+    assert file.read_text() == (SAMPLES / "format/before" / sample).read_text()
+
+    done = _run(blood_style, "format", file)
+
+    assert (done.returncode, done.stdout, done.stderr) == (0, f"{file}: formatted\n", "")
+    assert file.read_text() == (SAMPLES / "format/after" / sample).read_text()
+
+
+def test_a_file_that_is_laid_out_already_is_left_alone(blood_style: Path) -> None:
+    done = _run(blood_style, "format", "--check", SAMPLES / "format/after")
+
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("", ""),
+        ("\n\n", ""),
+        ("// alone", "// alone\n"),
+        ("#!/usr/bin/env blood\n\n\nnamespace  a", "#!/usr/bin/env blood\n\nnamespace a\n"),
+        ("\ufeffnamespace  a", "\ufeffnamespace a\n"),
+        ("namespace  a\r\n// b\r\nfn c() {\r\n}\r\n", "namespace a\n// b\nfn c() {}\n"),
+    ],
+    ids=["empty", "blank", "comment", "script", "byte order mark", "windows"],
+)
+def test_the_edges_of_a_file_are_tidied(blood_style: Path, tmp_path: Path, before: str, after: str) -> None:
+    file = tmp_path / "a.blood"
+    file.write_bytes(before.encode())
+
+    done = _run(blood_style, "format", file)
+
+    assert (done.returncode, done.stderr) == (0, "")
+    assert file.read_bytes().decode() == after
+
+
+def test_formatting_keeps_a_files_mode_and_the_link_to_it(blood_style: Path, tmp_path: Path) -> None:
+    file = tmp_path / "a.blood"
+    file.write_text("namespace  a\n")
+    file.chmod(0o755)
+    (tmp_path / "link.blood").symlink_to(file)
+
+    _run(blood_style, "format", tmp_path / "link.blood")
+
+    assert (tmp_path / "link.blood").is_symlink()
+    assert (file.read_text(), file.stat().st_mode & 0o777) == ("namespace a\n", 0o755)
+
+
+def test_a_file_that_does_not_parse_is_not_formatted(blood_style: Path, tmp_path: Path) -> None:
+    (tmp_path / "a.blood").write_text("namespace  a\n\nfn go( {}\n")
+
+    done = _run(blood_style, "format", tmp_path / "a.blood")
+
+    assert done.returncode == 1
+    assert _rules_by_line(done.stdout) == {3: {"syntax"}}
+    assert (tmp_path / "a.blood").read_text() == "namespace  a\n\nfn go( {}\n"
+
+
+@pytest.mark.parametrize(("before", "after", "line"), COMPARISONS)
+def test_only_layout_may_differ_between_two_files(
+    blood_style: Path, tmp_path: Path, before: str, after: str, line: int | None
+) -> None:
+    (tmp_path / "before.blood").write_text(before)
+    (tmp_path / "after.blood").write_text(after)
+
+    done = _run(blood_style, "compare", tmp_path / "before.blood", tmp_path / "after.blood")
+
+    assert _rules_by_line(done.stdout) == ({} if line is None else {line: {"layout"}})
+    assert done.returncode == (0 if line is None else 1)
 
 
 def test_every_line_of_it_runs(blood_style: Path, tmp_path: Path) -> None:
     (tmp_path / "bytes.blood").write_bytes(b"\xff")
     (tmp_path / "broken.blood").write_text("fn go( {}\n")
+    (tmp_path / "script.blood").write_text("#!/usr/bin/env blood\n\nfn go() {}\n")
     (tmp_path / "open/closed").mkdir(parents=True, mode=0)
     shutil.copytree(SAMPLES, tmp_path / "samples")
-    commands = [[], *(["check", str(tmp_path / name)] for name in ("samples", "broken.blood", "bytes.blood", "open"))]
+    commands: list[list[str | Path]] = [
+        [],
+        *(["check", tmp_path / name] for name in ("samples", "broken.blood", "bytes.blood", "open")),
+        ["format", "--check", tmp_path / "samples"],
+        ["format", tmp_path / "samples", tmp_path / "broken.blood", tmp_path / "script.blood"],
+    ]
+    for number, comparison in enumerate(COMPARISONS):
+        before, after, _ = comparison.values
+        (tmp_path / f"{number}-before.blood").write_text(str(before))
+        (tmp_path / f"{number}-after.blood").write_text(str(after))
+        commands.append(["compare", tmp_path / f"{number}-before.blood", tmp_path / f"{number}-after.blood"])
 
-    runs = [blood_cov.measure(blood_style, SOURCE / "apps/blood-style", [str(blood_style), *args]) for args in commands]
+    def measure(arguments: list[str | Path]) -> blood_cov.Run:
+        return blood_cov.measure(blood_style, SOURCE / "apps/blood-style", [str(blood_style), *map(str, arguments)])
+
+    with ThreadPoolExecutor() as pool:
+        runs = list(pool.map(measure, commands))
 
     missed = {
         path.name: [line for line in sorted(file.lines) if all(line in run.files[path].missed for run in runs)]
         for path, file in runs[0].files.items()
     }
-    assert missed == {"main.blood": [], "names.blood": []}
+    names = {path.name for path in (ROOT / "tools/blood-style").glob("*.blood")} - {"package.blood"}
+    assert missed == {name: [] for name in names}

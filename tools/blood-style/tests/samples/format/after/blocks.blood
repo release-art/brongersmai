@@ -1,0 +1,51 @@
+namespace shop
+fn a() { 1 }
+fn b() {
+    2
+}
+fn c() {
+    let x = 1
+    x
+}
+
+fn d() {
+    // the first line
+    let x = 1;
+    let y = 2
+
+    x + y
+}
+fn long() {
+    some_function(with_an_argument, and_another_argument, and_a_third_argument) + another_function(of_two, arguments)
+}
+fn branches() {
+    let size = if a_rather_long_condition(of_two, arguments) {
+        a_rather_long_result(of_one)
+    } else {
+        another_long_result(of_two, xs)
+    }
+    let short = if a { b } else if c { d } else { e }
+    if a {
+        b
+    } else if c {
+        d
+    } else {
+        e
+    }
+    if a_long_condition(of_two, arguments) && another_long_condition(of_two, arguments)
+        || a_third_long_condition(of_one) {
+        return
+    }
+    let x = try { read(path)? } catch { std.sys.IoError => 1, _ => 2 }
+    if a == 1 && b { return }
+    match x {
+        .Some(y) if y > 1 => y
+        .None => { 0 }
+    }
+    rows.each { row, _ =>
+        total += row.price
+        count += 1
+    }
+    rows.each { row => total += row.price }
+    rows.map { (a, b) -> u64 => a + b }
+}

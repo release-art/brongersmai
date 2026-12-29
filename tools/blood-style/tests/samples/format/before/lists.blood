@@ -1,0 +1,23 @@
+namespace shop
+const SHORT: [u64; 3] = [1,2,3]
+const KEPT: [u64; 3] = [1, 2, 3,]
+const LINES: [u64; 3] = [
+    1, 2, 3
+]
+const LONG: [str; 4] = ["a string of some length", "another string of some length", "a third string of some length", "a fourth"]
+fn parameters_too_long_for_a_line(first_parameter: Vec<u64>, second_parameter: Option<u64>, third: u64, move fourth: str) -> u64 {
+    let one = Line { sku: "a", quantity: 1 }
+    let two = Line {
+        sku: "a", quantity: 1 }
+    let three = Line { sku: "a string of some length", quantity: a_function(of_two, arguments), price: another(function), tax: 2 }
+    call_something(Line { sku: "a string of some length", quantity: a_function(of_two, arguments), price: another(function) })
+    call_something_else(with_a_rather_long_argument, [number * 2 for number in 0..a_function(of_two, arguments) if number > 1000])
+    call_something(with_an_argument, Line { sku: "a string of some length", quantity: a_function(of_two, arguments), tax: 3 })
+    call_something(with_an_argument, { row =>
+        row.price })
+    let word = call_a_function_with_a_rather_long_name_and_another_word(of_some_more_words)[an_index_that_is_too_long_for_it]
+    let tuple = (a_rather_long_expression(of_two, arguments) + another_long_expression(of_two, arguments), a_third, a_fourth_one)
+    let grouped = (a_rather_long_expression(of_two, arguments) + another_long_expression(of_two, arguments) + a_third) * a_fourth
+    let single = (a_rather_long_expression(of_two, arguments) + another_long_expression(of_two, arguments) + a_third_of_two(xs),)
+    word
+}

@@ -177,15 +177,17 @@ inside Python, on macOS; CI runs its tests on Linux.
   reports it as missed. But a derive is an ordinary function: a small program can call it with a `Schema` made by
   hand, and the tool measures that. Tried on the prototype's derive with an empty `Schema`.
 
-**[`tools/blood-style`](tools/blood-style/README.md): formatter and naming checks,** in the spirit of ruff. Written in
-Blood. The naming checks are built, the formatter is not.
+**[`tools/blood-style`](tools/blood-style/README.md): formatter and naming checks. Built,** in the spirit of ruff.
+Written in Blood.
 - *Format:* one layout and no options. Lines up to 120, 4 spaces, one item per line with a trailing comma once
-  a list splits, and nothing aligned to its neighbours, so a change touches only its own lines.
+  a list splits, and nothing aligned to its neighbours, so a change touches only its own lines. The author has a
+  say in two places: a comma after the last item keeps a list split, and a line break after `{` keeps a block split.
 - *Names:* only rules in Blood's own [style guide](https://github.com/anomalyco/blood/blob/dev/docs/style.md):
   casing of types, functions, fields and constants, file and test names, no `get_` prefix, no repeated
   namespace. Rules `blood lint` already has stay there, such as types that repeat their namespace.
 - *Safety:* it refuses to write a file unless the tokens and comments are the same before and after
-  (trailing commas aside), and formatting twice changes nothing.
+  (trailing commas aside), Blood's parser reads both the same way, and formatting twice changes nothing. All of
+  Blood's source passes, except two files of rewrite rules that aren't Blood code.
 - It uses the compiler's own parser. In all 6,553 of Blood's source files at v0.0.26, that parser's tokens plus
   whitespace and comments accounted for every byte.
 - The parser is refused as a dependency outside Blood's repository, so the tool builds inside a checkout of
@@ -233,7 +235,7 @@ Sizes are rough guesses. [docs/build-steps.md](docs/build-steps.md) says how eac
 
 **0. Spike. Done.** Results above.
 
-**Tools (coverage and naming done; about 2,000 lines for the formatter).** Before Phase 1, so the first
+**Tools. Done.** Before Phase 1, so the first
 Blood code is written under the gates.
 *Done when* CI runs all three on a sample package, and the formatter passes its safety check on Blood's own
 source.
