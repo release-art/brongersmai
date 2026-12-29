@@ -356,6 +356,8 @@ def test_raw_operations_stay_inside_their_memory(misuse: ModuleType) -> None:
     assert misuse.copy_wrongly("text", 9) == b"\7" * 104
     with pytest.raises(TypeError, match=r"^expected int, got NoneType$"):
         misuse.refuse_wrongly()
+    with pytest.raises(TypeError, match=r"must return a value for that class too$"):
+        misuse.hold_for(1)
     with pytest.raises(IndexError):
         misuse.raise_undefined()
 

@@ -310,6 +310,69 @@ pub layer NodeMethods.Live: NodeMethods needs { py.Python } {
     }
 }
 
+/// Holds Python objects in types that aren't classes. Its layer uses Python whenever it is set up.
+@derive(py.Class)
+pub struct Callbacks {
+    pub named: Vec<(str, py.Kept)>,
+    pub last: Last,
+    pub more: More,
+    /// Tuples of every size, for the last one.
+    pub three: Option<(i64, f64, py.Kept)>,
+    pub four: Option<(bool, u8, i8, py.Kept)>,
+    pub five: Option<(u16, i16, u32, i32, py.Kept)>,
+    pub six: Option<(u64, f32, (), std.bytes.Bytes, str, py.Kept)>,
+}
+
+@derive(Copy)
+pub struct Last { pub what: Option<py.Kept>, pub count: u64 }
+
+impl py.Holds for Last {
+    fn kept(v: Last) -> Vec<py.Kept> { match v.what { .Some(kept) => [kept], .None => [] } }
+}
+
+/// A type that has itself in it, and no Python objects.
+pub enum More { Nothing, Some(Box<More>) }
+
+@derive(py.Methods)
+pub service CallbacksMethods {
+    fn __new__() -> Callbacks
+    fn add(mut this: Callbacks, name: str, callback: py.Kept)
+    fn call(this: py.Of<Callbacks>) -> Vec<(str, py.Object)> fails { py.Raised }
+    fn last(this: Callbacks) -> Option<py.Kept>
+}
+
+priv fn use_python() -> u32 needs { py.Python } { py.Python.forget() }
+
+pub layer CallbacksMethods.Live: CallbacksMethods needs { py.Python } {
+    let nothing: u32 = use_python()
+
+    fn __new__() -> Callbacks {
+        let _ = nothing
+        Callbacks {
+            named: [],
+            last: Last { what: .None, count: 0 },
+            more: .Some(Box.new(.Nothing)),
+            three: .None,
+            four: .None,
+            five: .None,
+            six: .None,
+        }
+    }
+    fn add(mut this: Callbacks, name: str, callback: py.Kept) {
+        this.named.push((name.clone(), callback))
+        this.last = Last { what: .Some(callback), count: this.last.count + 1 }
+        this.three = .Some((1, 1.0, callback))
+        this.four = .Some((true, 1, 1, callback))
+        this.five = .Some((1, 1, 1, 1, callback))
+        this.six = .Some((1, 1.0, (), std.bytes.Bytes.from_vec([1]), "1", callback))
+    }
+    fn call(this: py.Of<Callbacks>) -> Vec<(str, py.Object)> fails { py.Raised } {
+        let named = this.update { mut v => v.named.clone() }?
+        [(name.clone(), callback.object()?.call(())?) for (name, callback) in named]
+    }
+    fn last(this: Callbacks) -> Option<py.Kept> { this.last.what }
+}
+
 /// Counts the calls of a function.
 @derive(Copy, py.Class)
 @py.Class(dict: true)
@@ -364,9 +427,13 @@ pub service SessionMethods {
     /// A class that the extension doesn't have.
     fn stranger() -> Stranger
     fn know(stranger: Stranger) -> i64
+    fn which(argument: Argument) -> str
     /// Double it, or use it twice at once.
     fn grow(number: py.Of<Number>, twice: bool) -> i64 fails { py.Raised }
 }
+
+@derive(py.FromPy)
+pub enum Argument { Listed(Vec<Number>), One(Number), Any(py.Object) }
 
 @derive(Copy, py.Class)
 pub struct Stranger { pub age: i64 }
@@ -404,6 +471,9 @@ pub layer SessionMethods.Live: SessionMethods needs { py.Python } {
     }
     fn stranger() -> Stranger { Stranger { age: 1 } }
     fn know(stranger: Stranger) -> i64 { stranger.age }
+    fn which(argument: Argument) -> str {
+        match argument { .Listed(_) => "listed", .One(_) => "one", .Any(_) => "any" }
+    }
     fn grow(number: py.Of<Number>, twice: bool) -> i64 fails { py.Raised } {
         number.update { mut inner =>
             inner.value = if twice { number.value()?.value } else { inner.value * 2 }

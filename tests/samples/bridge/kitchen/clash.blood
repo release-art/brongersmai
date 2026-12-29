@@ -1,0 +1,24 @@
+/// Two services that disagree about an error's base.
+namespace kitchen
+
+@derive(Copy, Show)
+@py.Module(base: "ValueError")
+pub struct Disagreed {}
+
+@derive(py.Module)
+pub service Clash {
+    fn fail_here() fails { Disagreed }
+}
+
+pub layer Clash.Live: Clash {
+    fn fail_here() fails { Disagreed } { fail Disagreed {} }
+}
+
+@derive(py.Methods)
+pub service ClashMethods {
+    fn fail_there() fails { Disagreed }
+}
+
+pub layer ClashMethods.Live: ClashMethods {
+    fn fail_there() fails { Disagreed } { fail Disagreed {} }
+}

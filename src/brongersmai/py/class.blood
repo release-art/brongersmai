@@ -85,8 +85,66 @@ pub trait Class {
 }
 
 /// A type that can hold Python objects. An instance shows those in its value to Python's garbage collector.
+///
+/// A [[Class]] and the containers have this. Implement it for any other type of yours that has a [[Kept]] in it and is
+/// part of a class.
 pub trait Holds {
-    fn kept(v: Self) -> Vec<Kept>
+    /// The objects in it: none, unless an `impl` says otherwise.
+    fn kept(v: Self) -> Vec<Kept> { [] }
+}
+
+impl Holds for () {}
+
+impl Holds for bool {}
+
+impl Holds for i8 {}
+
+impl Holds for i16 {}
+
+impl Holds for i32 {}
+
+impl Holds for i64 {}
+
+impl Holds for u8 {}
+
+impl Holds for u16 {}
+
+impl Holds for u32 {}
+
+impl Holds for u64 {}
+
+impl Holds for f32 {}
+
+impl Holds for f64 {}
+
+impl Holds for str {}
+
+impl Holds for std.bytes.Bytes {}
+
+impl<A: Holds, B: Holds> Holds for (A, B) {
+    fn kept(v: (A, B)) -> Vec<Kept> { py.internal.join([A.kept(v.0), B.kept(v.1)]) }
+}
+
+impl<A: Holds, B: Holds, C: Holds> Holds for (A, B, C) {
+    fn kept(v: (A, B, C)) -> Vec<Kept> { py.internal.join([A.kept(v.0), B.kept(v.1), C.kept(v.2)]) }
+}
+
+impl<A: Holds, B: Holds, C: Holds, D: Holds> Holds for (A, B, C, D) {
+    fn kept(v: (A, B, C, D)) -> Vec<Kept> {
+        py.internal.join([A.kept(v.0), B.kept(v.1), C.kept(v.2), D.kept(v.3)])
+    }
+}
+
+impl<A: Holds, B: Holds, C: Holds, D: Holds, E: Holds> Holds for (A, B, C, D, E) {
+    fn kept(v: (A, B, C, D, E)) -> Vec<Kept> {
+        py.internal.join([A.kept(v.0), B.kept(v.1), C.kept(v.2), D.kept(v.3), E.kept(v.4)])
+    }
+}
+
+impl<A: Holds, B: Holds, C: Holds, D: Holds, E: Holds, F: Holds> Holds for (A, B, C, D, E, F) {
+    fn kept(v: (A, B, C, D, E, F)) -> Vec<Kept> {
+        py.internal.join([A.kept(v.0), B.kept(v.1), C.kept(v.2), D.kept(v.3), E.kept(v.4), F.kept(v.5)])
+    }
 }
 
 impl Holds for Kept {

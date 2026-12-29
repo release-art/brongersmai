@@ -7,7 +7,6 @@ import sys
 import textwrap
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from itertools import starmap
 from pathlib import Path
 
 from setuptools import Extension, errors
@@ -98,7 +97,11 @@ def write_workspace(folder: Path, ext: BloodExtension) -> None:
     package = ext.service.partition(".")[0]
     services = [ext.service, *filter(None, ext.classes.values()), *ext.submodules.values()]
     layers = ", ".join(f"{service}.Live" for service in dict.fromkeys(services))
-    units = [_module("", ext.service), *starmap(_class, ext.classes.items()), *starmap(_module, ext.submodules.items())]
+    units = [
+        _module(layers, "", ext.service),
+        *(_class(layers, name, service) for name, service in ext.classes.items()),
+        *(_module(layers, name, service) for name, service in ext.submodules.items()),
+    ]
     cases = f"\n{' ' * 24}".join(f"{number} => {unit.dispatch}" for number, unit in enumerate(units))
     shutil.copytree(_BRIDGE, folder / "py")
     shutil.copytree(ext.package, folder / package)
@@ -128,7 +131,7 @@ def write_workspace(folder: Path, ext: BloodExtension) -> None:
             /// Run an operation: the number of a module or a class in the high half, the function's in the low half.
             @export("brongersmai_dispatch")
             pub fn dispatch(operation: u64, arguments: u64) -> u64 {{
-                provide {{ std.sys.Host, std.tasks.PoolTasks, py.Python, {layers} }} {{
+                provide {{ std.sys.Host, std.tasks.PoolTasks, py.Python }} {{
                     let function = operation & 0xffff_ffff
                     match operation >> 32 {{
                         {cases}
@@ -150,20 +153,22 @@ class _Unit:
     spec: str
 
 
-def _module(name: str, service: str) -> _Unit:
-    return _Unit(
-        dispatch=f"{service}.Py.dispatch(function, arguments)", spec=f'"module\\0{name}\\0", {service}.Py.spec()'
-    )
+def _with(layers: str, service: str) -> str:
+    """Run a service's operation. The operations of a class itself get no layers, as Python runs them at any time."""
+    return f"provide {{ {layers} }} {{ {service}.Py.dispatch(function, arguments) }}"
 
 
-def _class(name: str, service: str | None) -> _Unit:
+def _module(layers: str, name: str, service: str) -> _Unit:
+    return _Unit(dispatch=_with(layers, service), spec=f'"module\\0{name}\\0", {service}.Py.spec()')
+
+
+def _class(layers: str, name: str, service: str | None) -> _Unit:
     own = f"{name}.Py.dispatch(function, arguments)"
     if service is None:
         return _Unit(dispatch=own, spec=f'{name}.Py.spec("")')
-    methods = f"{service}.Py.dispatch(function, arguments)"
     return _Unit(
         # The number is `FIRST` in `class.blood`.
-        dispatch=f"if function < 0x1000_0000 {{ {methods} }} else {{ {own} }}",
+        dispatch=f"if function < 0x1000_0000 {{ {_with(layers, service)} }} else {{ {own} }}",
         spec=f"{name}.Py.spec({service}.Py.spec())",
     )
 

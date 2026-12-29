@@ -129,6 +129,10 @@ pub service BasketMethods {
 - **Copies.** A parameter of your type gets a copy of the value, and a result becomes a new instance. `py.Of<Basket>` is
   the instance itself, with `value`, `update` and `object`.
 - **Python objects in a value** are `py.Kept`, from `keep`. The garbage collector sees them, and nobody has to release them.
+  A struct or enum of yours that has one, and is only a part of a class, needs an `impl py.Holds` that lists them: without
+  it, the build fails.
+- **Errors** of methods take their base from `@py.Methods(base: "ValueError")`. An error that a module's functions raise
+  too needs the same `base` in `@py.Module(..)`, or the import fails.
 - **One use at a time.** While a method runs, its instance's value is out on loan. Using the same instance from Python code
   that the method calls raises `RuntimeError: already borrowed`, even if both only read. A `BloodTrap` in a method leaves the
   instance that way for good.

@@ -11,6 +11,10 @@ priv const MANY_KEPT: std.meta.Ty = std.meta.Ty { id: 6 }
 priv const NAMED_KEPT: std.meta.Ty = std.meta.Ty { id: 7 }
 priv const COLOR: std.meta.Ty = std.meta.Ty { id: 8 }
 priv const NOTHING: std.meta.Ty = std.meta.Ty { id: 9 }
+priv const KEPT_PAIR: std.meta.Ty = std.meta.Ty { id: 10 }
+priv const KEPT_ARRAY: std.meta.Ty = std.meta.Ty { id: 11 }
+priv const HOLDER: std.meta.Ty = std.meta.Ty { id: 12 }
+priv const CHOICE: std.meta.Ty = std.meta.Ty { id: 13 }
 
 priv fn id_of(names: Vec<str>, name: str) -> std.meta.Def {
     std.meta.Def { id: for i in 0..names.len() { if names[i] == name { break i } } else { 0 } }
@@ -60,6 +64,8 @@ priv fn class_schema(shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>) -> 
         "std.Vec",
         "std.Map",
         "driver.Color",
+        "driver.Holder",
+        "driver.Choice",
     ]
     let point = id_of(names, "driver.Point")
     let kept = id_of(names, "py.Kept")
@@ -67,6 +73,11 @@ priv fn class_schema(shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>) -> 
     let defs = [named(name, .Other) for name in names]
     defs[0] = named("driver.Target", shape)
     defs[point.id] = named("driver.Point", .Struct { linear: false, fields: [] })
+    let holder = id_of(names, "driver.Holder")
+    let choice = id_of(names, "driver.Choice")
+    defs[holder.id] = named("driver.Holder", .Struct { linear: false, fields: [typed("a", KEPT, [])] })
+    let one = std.meta.Variant { name: "One", fields: [typed("a", CHOICE, []), typed("b", KEPT, [])], attrs: [] }
+    defs[choice.id] = named("driver.Choice", .Enum { linear: false, variants: [one] })
     defs[color.id] = named("driver.Color", .Enum { linear: false, variants: [] })
     std.meta.Schema {
         target: std.meta.Def { id: 0 },
@@ -83,6 +94,10 @@ priv fn class_schema(shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>) -> 
             .Named { def: id_of(names, "std.Map"), args: [TEXT, KEPT] },
             .Named { def: color, args: [] },
             .Unit,
+            .Tuple { items: [TEXT, KEPT] },
+            .Array { len: 2, elem: KEPT },
+            .Named { def: holder, args: [] },
+            .Named { def: choice, args: [] },
         ],
         implemented: [POINT],
         uses: [std.meta.Def { id } for id in 2..names.len()],
@@ -173,6 +188,10 @@ pub fn classes() needs { std.sys.Stdio } fails { std.sys.IoError } {
         typed("d", NAMED_KEPT, []),
         typed("e", POINT, []),
         typed("f", HANDLE, []),
+        typed("g", KEPT_PAIR, []),
+        typed("h", KEPT_ARRAY, []),
+        typed("i", HOLDER, []),
+        typed("j", CHOICE, []),
     ]
     class("struct", .Struct { linear: false, fields: [f.clone() for f in fields] }, [set("dict"), set("weakref")])?
     let constants = [

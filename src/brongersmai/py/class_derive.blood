@@ -161,22 +161,34 @@ priv fn hold_field(
     value: std.meta.Expr,
     mut held: Vec<std.meta.Expr>,
 ) fails { std.meta.Refused } {
-    if !holds(s, f.ty) { return }
+    let seen: Vec<u64> = []
+    if !holds(s, f.ty, mut seen) { return }
     let kept = std.meta.declared_use(s, "py.internal.held")?
     held.push(quote { $kept::<$(f.ty)>($value) })
 }
 
-/// Whether a type is a [[Kept]], a [[Class]], or a container of those.
-priv fn holds(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+/// Whether a type is a [[Kept]] or a [[Class]], or has one in it. If its [[Holds]] is missing, the compiler says so.
+priv fn holds(s: std.meta.Schema, ty: std.meta.Ty, mut seen: Vec<u64>) -> bool {
     if std.meta.has_impl(s, ty) { return true }
-    let std.meta.TyNode.Named { def, args } = std.meta.ty_node(s, ty) else { return false }
-    let info = std.meta.def_info(s, def)
-    match info.path {
-        "py.Kept" => true
-        "std.Option" | "std.Vec" | "std.Box" => holds(s, args[0])
-        "std.Map" => holds(s, args[1])
-        _ => false
+    if seen.contains(ty.id) { return false }
+    seen.push(ty.id)
+    let parts: Vec<std.meta.Ty> = match std.meta.ty_node(s, ty) {
+        .Named { def, args } => {
+            let info = std.meta.def_info(s, def)
+            if info.path == "py.Kept" { return true }
+            let all = args.clone()
+            match info.shape {
+                .Struct { fields, .. } => for f in fields { all.push(f.ty) }
+                .Enum { variants, .. } => for w in variants { for f in w.fields { all.push(f.ty) } }
+                _ => ()
+            }
+            all
+        }
+        .Tuple { items } => items.clone()
+        .Array { elem, .. } => [elem]
+        _ => []
     }
+    for part in parts { if holds(s, part, mut seen) { break true } } else { false }
 }
 
 priv fn joined(mut b: std.meta.Builder, s: std.meta.Schema, held: Vec<std.meta.Expr>) -> std.meta.Expr

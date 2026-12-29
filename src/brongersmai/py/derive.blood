@@ -28,6 +28,9 @@ pub fn py.internal.is(p: Parts, index: u64, text: str) -> bool { p.values[index]
 /// No variant fits.
 pub fn py.internal.refuse<T>(p: Parts) -> T fails { Mismatch } { fail Mismatch.Type(p.name.clone()) }
 
+/// Try the next variant, unless this one fits but is in use.
+pub fn py.internal.pass_over(why: Mismatch) fails { Mismatch } { if is_borrowed(why) { fail why.clone() } }
+
 /// What `T` wants. `T` can be the type that asks.
 pub fn py.internal.want<T: FromPy>() -> Want { .Later({ => T.want() }) }
 
@@ -41,8 +44,15 @@ priv fn fits<T: FromPy>(v: Val) -> bool {
         let _ = T.from_val(v.clone())?
         true
     } catch {
-        Mismatch.Type(_) | Mismatch.Range(_) | Mismatch.Value(_) | Mismatch.Borrowed | Mismatch.Inside(_, _) => false
+        Mismatch.Type(_) | Mismatch.Range(_) | Mismatch.Value(_) => false
+        // It fits, but reading it fails.
+        Mismatch.Borrowed => true
+        Mismatch.Inside(_, why) => is_borrowed(why.view())
     }
+}
+
+priv fn is_borrowed(why: Mismatch) -> bool {
+    match why { .Borrowed => true, .Inside(_, deeper) => is_borrowed(deeper.view()), _ => false }
 }
 
 /// The same as `want`, for a part of a [[Want]].
@@ -223,9 +233,11 @@ priv fn variant_attempt(
         let give = std.meta.push_expr(mut b, .Return { value: made })
         std.meta.let_expr(mut b, "py_inner", inner_t, opened, give)
     }
-    let wild = std.meta.wild_pat(mut b)
-    let nothing = std.meta.unit(mut b)
-    let arms: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, wild, nothing)]
+    let pass_over = std.meta.declared_use(s, "py.internal.pass_over")?
+    let pattern = std.meta.bind_pat(mut b, "py_why")
+    let why = std.meta.local(mut b, "py_why")
+    let next: std.meta.Expr = quote { $pass_over($why)? }
+    let arms: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, pattern, next)]
     std.meta.push_expr(mut b, .Try { body, arms, pass_on: false })
 }
 

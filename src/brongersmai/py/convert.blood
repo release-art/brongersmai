@@ -109,6 +109,7 @@ pub struct Convert.Attrs {
         py.internal.take,
         py.internal.is,
         py.internal.refuse,
+        py.internal.pass_over,
     ],
 )
 pub trait FromPy {

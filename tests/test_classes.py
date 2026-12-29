@@ -149,6 +149,12 @@ def test_classes_share_the_exception_for_an_error(sink: ModuleType) -> None:
             make(-1)
 
 
+def test_services_that_disagree_about_an_error_are_refused(sink: ModuleType) -> None:
+    message = r"^kitchen.Disagreed needs the same `base` in `@py.Module\(..\)` and in `@py.Methods\(..\)`$"
+    with pytest.raises(TypeError, match=message):
+        importlib.import_module("clash")
+
+
 def test_a_value_in_use_is_refused(sink: ModuleType) -> None:
     counter = sink.Counter(1)
     uses: tuple[Callable[[int], object], ...] = (
@@ -164,6 +170,15 @@ def test_a_value_in_use_is_refused(sink: ModuleType) -> None:
             counter.call_back(use)
     assert counter.call_back(_same) == 1
     assert counter.add() == 2
+
+
+def test_a_value_in_use_is_not_read_as_something_else(sink: ModuleType) -> None:
+    number = sink.Number(1)
+    which = sink.Session.which
+    assert (which(number), which([number]), which([1]), which(1)) == ("one", "listed", "any", "any")
+    for argument in (number, [number]):
+        with pytest.raises(RuntimeError, match=r"already borrowed$"):
+            number.lend(partial(which, argument))
 
 
 def test_update_changes_an_instance_from_outside(sink: ModuleType) -> None:
@@ -265,7 +280,7 @@ def test_an_operator_hides_no_other_error_than_an_argument_that_does_not_fit(sin
     three = sink.Number(3)
     assert (three - 1).value == 2
     with pytest.raises(ValueError, match="not a number"):
-        three - "one"
+        _ = three - "one"
     with pytest.raises(RuntimeError, match="argument 'other': already borrowed"):
         three.lend(lambda: sink.Number(1) + three)
 
@@ -490,6 +505,19 @@ def test_cycles_through_instances_are_collected(sink: ModuleType) -> None:
     del second
     gc.collect()
     assert [node() for node in seen] == [None, None]
+
+
+def test_an_instance_keeps_the_objects_in_types_that_are_not_classes(sink: ModuleType) -> None:
+    callbacks = sink.Callbacks()
+    callbacks.add("one", lambda: 1)
+    callbacks.add("two", lambda: 2)
+    assert callbacks.call() == [("one", 1), ("two", 2)]
+    assert callbacks.last()() == 2
+    seen = weakref.ref(callbacks.last())
+    callbacks.add("me", callbacks.call)
+    del callbacks
+    gc.collect()
+    assert seen() is None
 
 
 def test_the_garbage_collector_sees_what_an_instance_holds(sink: ModuleType) -> None:

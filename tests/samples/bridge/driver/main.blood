@@ -75,6 +75,7 @@ priv fn data(shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>) -> std.meta
         "py.internal.take",
         "py.internal.is",
         "py.internal.refuse",
+        "py.internal.pass_over",
         "py.internal.val",
         "py.internal.entry",
     ]

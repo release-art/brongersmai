@@ -403,6 +403,7 @@ void bpy_refuse(uint64_t handle, uint32_t why, const char *text, size_t size) {
     PyObject *errors[] = {
         PyExc_TypeError, PyExc_OverflowError, PyExc_ValueError, PyExc_TypeError, PyExc_RuntimeError
     };
+    why %= sizeof errors / sizeof *errors;
     size_t index = index_of(handle);
     PyObject *place = index < top->function->count
                           ? PyUnicode_FromFormat("argument '%U': ", top->function->parameters[index].name)
@@ -630,13 +631,19 @@ uint64_t bpy_constant(const char *path, size_t size, uint64_t variant) {
     return class ? own(Py_XNewRef(PyList_GetItem(class->variants, (Py_ssize_t)variant))) : 0;
 }
 
-// What is in an instance's slot, borrowed, or NULL.
+// What is in an instance's slot, borrowed, or NULL with the error kept.
 static Value *slot_of(const Class *class, PyObject *object) {
     descrgetfunc get = (descrgetfunc)PyType_GetSlot(Py_TYPE(class->slot), Py_tp_descr_get);
     PyObject *value = get(class->slot, object, NULL);
-    if (!value) PyErr_Clear();
-    Py_XDECREF(value);
-    return (Value *)value;
+    if (value) {
+        Py_DECREF(value);
+        return (Value *)value;
+    }
+    PyObject *name = PyType_GetName((PyTypeObject *)class->type);
+    PyErr_Format(PyExc_TypeError, "the constructor of a class based on %R must return a value for that class too", name);
+    Py_DECREF(name);
+    keep_error();
+    return NULL;
 }
 
 // Where an instance's value is. Returns 1, 2 if it is no instance, or 0 on failure.
@@ -646,13 +653,7 @@ uint32_t bpy_value(uint64_t handle, const char *path, size_t size, uint64_t *tab
     if (!object) return FAILED;
     if (!PyObject_TypeCheck(object, (PyTypeObject *)class->type)) return WRONG_TYPE;
     Value *value = slot_of(class, object);
-    if (!value) {
-        PyObject *name = PyType_GetName((PyTypeObject *)class->type);
-        const char *message = "the constructor of a class based on %R must return a value for that class too";
-        PyErr_Format(PyExc_TypeError, message, name);
-        Py_DECREF(name);
-        return succeed(false);
-    }
+    if (!value) return FAILED;
     *table = class->table;
     *key = value->key;
     return OPENED;
@@ -695,6 +696,7 @@ uint32_t bpy_hold(uint64_t handle, const char *path, size_t size, const uint64_t
     PyObject *object = class ? object_of(handle) : NULL;
     if (!object) return false;
     Value *value = slot_of(class, object);
+    if (!value) return false;
     if (!count && !value->held) return true;
     PyObject *cells = PyList_New(0);
     bool good = cells;
@@ -1122,16 +1124,20 @@ static PyObject *add_exception(const Building *building, const char *name, PyObj
     return made;
 }
 
-// Add an error of a service's functions. The services of one module share an exception class for the same error.
+// Add an error of a service's functions. The services of one module share an exception class for the same error, and must
+// agree on its base, which each of them reads from its own attribute.
 static bool add_error(const Building *building, const char **spec) {
     const char *path = next(spec), *name = next(spec), *base_name = next(spec), *doc = next(spec);
-    PyObject *made = find(building->made, path);
-    if (!made && !PyErr_Occurred()) {
-        PyObject *base = attribute("builtins", base_name);
-        made = base ? add_exception(building, name, base, doc) : NULL;
-        Py_XDECREF(base);
+    PyObject *base = attribute("builtins", base_name);
+    PyObject *made = base ? find(building->made, path) : NULL;
+    bool agreed = !made || PyType_GetSlot((PyTypeObject *)made, Py_tp_base) == base;
+    if (!agreed) {
+        const char *message = "%s needs the same `base` in `@py.Module(..)` and in `@py.Methods(..)`";
+        PyErr_Format(PyExc_TypeError, message, path);
     }
-    bool good = made && PyDict_SetItemString(building->made, path, made) == 0
+    if (base && !made && !PyErr_Occurred()) made = add_exception(building, name, base, doc);
+    Py_XDECREF(base);
+    bool good = made && agreed && PyDict_SetItemString(building->made, path, made) == 0
                 && PyList_Append(building->errors, made) == 0;
     Py_XDECREF(made);
     return good;
@@ -1147,7 +1153,7 @@ static bool start_module(Building *building, PyObject *extension, const char **s
         Py_XDECREF(building->name);
         building->name = full;
         building->module = submodule;  // borrowed: `sys.modules` holds it
-        if (!submodule || PyModule_AddObjectRef(extension, name, submodule) < 0) return false;
+        if (PyModule_AddObjectRef(extension, name, submodule) < 0) return false;  // also without a submodule
     }
     Py_XDECREF(building->made);
     building->made = PyModule_SetDocString(building->module, doc) == 0 ? PyDict_New() : NULL;
@@ -1211,10 +1217,11 @@ static uint64_t tables[BRONGERSMAI_UNITS];
 static bool take_slot(Class *class) {
     PyObject *name = class->slot;
     class->slot = PyObject_GetAttr(class->type, name);
-    bool good = class->slot && PyObject_SetAttr(class->type, name, NULL) == 0;
+    int failed = !class->slot;
+    failed |= PyObject_SetAttr(class->type, name, NULL);
     Py_DECREF(name);
-    if (!good) return false;
-    if (PyObject_SetAttrString(class->type, "__slots__", NULL) < 0) return false;  // or copying would seem to work
+    failed |= PyObject_SetAttrString(class->type, "__slots__", NULL);  // or copying would seem to work
+    if (failed) return false;
     PyTypeObject *base = (PyTypeObject *)class->type;
     while (PyType_GetFlags(base) & Py_TPFLAGS_HEAPTYPE) base = PyType_GetSlot(base, Py_tp_base);
     class->allocate = (newfunc)PyType_GetSlot(base, Py_tp_new);
