@@ -3,8 +3,8 @@
 Python bindings for [Blood](https://github.com/anomalyco/blood), aiming at feature parity with PyO3.
 
 Assessed 2026-12-29 against Blood `dev` at `44b0126` (latest release v0.0.26) and PyO3 0.30.1.
-**Evidence level: Phase 1 is built** with the v0.0.26 compiler and tested on macOS arm64, Linux x86-64 and Linux arm64.
-Phases 2 to 5 are still estimates.
+**Evidence level: Phases 1 to 3 are built** with the v0.0.26 compiler and tested on macOS arm64, Linux x86-64 and Linux
+arm64. Phases 4 and 5 are still estimates.
 
 ## Verdict
 
@@ -12,8 +12,7 @@ Phases 2 to 5 are still estimates.
 library mode with a generated header, and a guard that turns a crash in Blood code into an error
 return instead of killing the host process. No compiler changes appear to be needed.
 
-Three PyO3 features cannot match (see the parity table), and calls in the spike cost about 15 to 80 ns
-more than PyO3's. The largest risk is not technical fit but churn: Blood is pre-alpha, promises no compatibility before 1.0, and shipped eight releases
+Three PyO3 features cannot match (see the parity table), and calls cost about 25 to 160 ns more than PyO3's. The largest risk is not technical fit but churn: Blood is pre-alpha, promises no compatibility before 1.0, and shipped eight releases
 between 22 and 28 December 2026. v0.0.24 and v0.0.26 both had long lists of breaking changes.
 
 "Parity" here means PyO3 itself plus what `maturin` does for packaging. It excludes PyO3's optional
@@ -21,8 +20,8 @@ integrations with third-party Rust crates (`chrono`, `serde`, `uuid`, ...) and `
 
 ## Phase 0 results
 
-A 440-line throwaway extension: C shim, bridge package, module derive, one class. Kept in
-[docs/spike](docs/spike/README.md) until the bridge replaces it.
+A 440-line throwaway extension: C shim, bridge package, module derive, one class. The bridge
+has replaced it; the history has it as `docs/spike`.
 
 | Check | Result | Detail |
 |---|---|---|
@@ -48,7 +47,7 @@ Best-of-15 timings on macOS arm64, Python 3.11, PyO3 0.30.1 with `abi3-py311`:
 
 Measured without Python, entering Blood costs about 15 ns, which is most of the no-op gap and comes
 with the trap guard. A method call adds about 35 ns for taking the instance out of the table and
-putting it back; Blood has a cheaper cached-key API that Phase 3 should try. This matters only for very
+putting it back. This matters only for very
 small functions called in tight loops.
 
 **After Phase 1,** the same measurement on the real bridge. The PyO3 module was written again for it, so its numbers
@@ -59,6 +58,17 @@ differ from those above:
 | `zero()` | 34 ns | 13 ns | 2.6 |
 | `greet(str)` | 86 ns | 48 ns | 1.8 |
 | `count(str, int)` | 96 ns | 29 ns | 3.3 |
+
+**After Phase 3,** on a busy machine. Constructing costs more than in the spike, which had no type checks, subclassing or
+garbage collection. The cached-key API saves a method call about 20 ns, and is in use.
+
+| Call | Blood | PyO3 | Ratio |
+|---|---|---|---|
+| `zero()` | 38 ns | 14 ns | 2.8 |
+| `greet(str)` | 102 ns | 52 ns | 1.9 |
+| `count(str, int)` | 119 ns | 31 ns | 3.8 |
+| `Counter(1)` | 208 ns | 49 ns | 4.2 |
+| `Counter.inc()` | 102 ns | 13 ns | 7.7 |
 
 Not covered by the spike: Linux x86-64 (the archive builds, but was not linked or run), setuptools driving the
 Linux link (gcc was called by hand), and free-threaded Python.
@@ -153,8 +163,14 @@ layer Text.Live: Text { fn count(s: str, min_len: i64) -> i64 fails { TooLong } 
 - **Every error type is its own exception class,** made per module, with a built-in base the author chooses.
   `BloodTrap` derives from `BaseException`, like PyO3's `PanicException`.
 - **Objects.** The Python object stores a slot number. A method takes the value out of the `SlotMap`
-  and puts it back after, so re-entry raises "already borrowed", like PyO3's runtime borrow check.
+  and puts it back after, so re-entry raises "already borrowed", like PyO3's runtime borrow check. PyO3 lets two
+  read-only uses overlap; here they can't. After a trap in a method, the instance stays borrowed.
   Python references held by an instance live in the C object, so the shim alone handles cyclic GC.
+- **Classes are ordinary Python types.** The shim makes each one as a `class` statement would, on a small C base that has
+  the slot number. So Python itself turns `__add__` or `__iter__` into an operator, and a class can derive from a built-in
+  one. A constructor returns the value for its class, and in a tuple the values for the classes that it derives from.
+- **A new instance travels in a box of its own,** as a conversion can't touch the class's table. `std.hot` limits those to
+  about 65,000 in one result; `py.Of`, the instance itself, has no limit.
 - **Packaging.** A small setuptools `build_ext` subclass copies in the bridge sources, runs `blood build --emit staticlib` and passes
   the archive as `extra_objects`. A debug build (`--debug`) keeps Blood's symbols, for lldb and `blood-cov`. setuptools then supplies link flags, file naming, stable-ABI tags
   and wheels, and `cibuildwheel` works on top. No `maturin` equivalent is needed.
@@ -237,9 +253,9 @@ Blood is MIT, so `tools/` is too; the bridge stays Apache-2.0.
 | Calling Python, imports, `eval` | Direct | Through `extern service` | 2 |
 | Smart pointers (`Bound`, `Py<T>`) | Different | Call-scoped handles; explicit release if kept | 2 |
 | Classes, constructors, properties, static and class methods | Different | Methods come from a `service`, not an `impl` block | 3 |
-| Operators and protocols (`__add__`, `__iter__`, ...) | Direct | Slot table in the shim | 3 |
+| Operators and protocols (`__add__`, `__iter__`, ...) | Direct | Python finds them by name | 3 |
 | Cyclic GC, weakrefs, `__dict__` | Direct | Shim only | 3 |
-| Inheriting from Blood classes and builtins | Different | No Blood type inheritance; base value is a field | 3 |
+| Inheriting from Blood classes and builtins | Different | No Blood type inheritance; the constructor returns the base's value too | 3 |
 | Generated type stubs | Direct | Derive already has names, types and docs | 4 |
 | Wheels, stable ABI, editable installs | Direct | setuptools | 4 |
 | Logging bridge | Direct | Layer for `std.log` | 5 |
@@ -270,7 +286,7 @@ errors, traps, GIL release.
 **2. Python objects (about 1,000 lines). Done.** Containers, conversion traits, calling Python.
 *Done when* a loop creating 10 million temporaries inside `py.frame` holds steady memory.
 
-**3. Classes (about 1,200 lines).** Fields, methods, protocols, GC, subclassing.
+**3. Classes (about 1,200 lines). Done.** Fields, methods, protocols, GC, subclassing.
 *Done when* PyO3's guide examples for classes have working equivalents.
 
 **4. Distribution (about 400 lines).** Type stubs, CI wheels, project template.

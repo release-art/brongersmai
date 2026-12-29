@@ -42,6 +42,7 @@ pub struct Class.Attrs {
         "impl IntoPy for {T}",
         "fn {T}.Py.dispatch",
         "fn {T}.Py.spec",
+        "const {T}_PY_KEY",
     ],
     uses: [
         Python,
@@ -61,6 +62,10 @@ pub struct Class.Attrs {
         py.internal.settle,
         py.internal.fill,
         py.internal.table,
+        std.hot.box_key,
+        std.hot.BoxKey,
+        std.SlotMap,
+        std.Option,
         py.internal.held,
         py.internal.join,
         py.internal.copied,
@@ -75,6 +80,8 @@ pub trait Class {
     fn path() -> str
     /// Its name in Python.
     fn name() -> str
+    /// Opens the table with its instances' values.
+    fn table_key() -> std.hot.BoxKey<std.SlotMap<Option<Self>>>
 }
 
 /// A type that can hold Python objects. An instance shows those in its value to Python's garbage collector.
@@ -123,13 +130,19 @@ priv const MAKE_TABLE: u64 = 0xffff_ffff
 @derive(Copy)
 pub struct Place { priv table: u64, priv key: u64 }
 
+/// The GIL and the short uses of a table keep it free. If it isn't, stop rather than lose a value.
+priv fn check_free(claimed: bool) requires claimed {}
+
 /// Swap an instance's value with `cell`. In a table, `None` is a value that a method is using.
-priv fn swap<T: std.Portable + std.Storable>(at: Place, mut cell: Option<T>) {
-    std.hot.with_box_mut<std.SlotMap<Option<T>>, ()>(at.table) { mut values =>
-        if std.SlotMap.Key.from_raw<Option<T>>(at.key) is .Some(key) {
-            values.update(key) { mut slot => std.mem.swap(mut slot, mut cell) } ?? ()
-        }
+priv fn swap<T: Class + std.Portable + std.Storable>(at: Place, mut cell: Option<T>) {
+    let claim = std.hot.try_box_lease<std.SlotMap<Option<T>>>(at.table, Class.table_key<T>())
+    check_free(claim is .Claimed(_))
+    let .Claimed(opened) = move claim else { return }
+    let (lease, values) = move opened
+    if std.SlotMap.Key.from_raw<Option<T>>(at.key) is .Some(key) {
+        values.update(key) { mut slot => std.mem.swap(mut slot, mut cell) } ?? ()
     }
+    std.hot.box_restore(move lease, move values)
 }
 
 priv fn insert<T: std.Portable + std.Storable>(table: u64, move v: T) -> u64 {
@@ -260,13 +273,13 @@ pub fn py.internal.this<T: Class>(object: u64) -> Place needs { Python } fails {
 }
 
 /// Take a value out while a method uses it.
-pub fn py.internal.borrow<T: std.Portable + std.Storable>(at: Place) -> T needs { Python } fails { Raised } {
+pub fn py.internal.borrow<T: Class + std.Portable + std.Storable>(at: Place) -> T needs { Python } fails { Raised } {
     let cell: Option<T> = .None
     swap(at, mut cell)
     match move cell { .Some(v) => v, .None => fail error("RuntimeError", "already borrowed") }
 }
 
-pub fn py.internal.give_back<T: std.Portable + std.Storable>(at: Place, move v: T) {
+pub fn py.internal.give_back<T: Class + std.Portable + std.Storable>(at: Place, move v: T) {
     let cell: Option<T> = .Some(move v)
     swap(at, mut cell)
 }

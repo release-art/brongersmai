@@ -15,5 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Containers, tuples, `*args` and `**kwargs`, and `@derive(py.FromPy)` and `@derive(py.IntoPy)` for structs and enums.
 - `py.Object`: use any Python object from Blood, import modules, evaluate expressions, raise and catch exceptions.
   `py.frame` releases the objects that a loop makes, and `keep` makes one outlive the call.
+- Classes: `@derive(py.Class)` on a struct or an enum, and `@derive(py.Methods)` on the service with its methods. They have
+  constructors, properties, class and static methods, operators, subclassing, garbage collection and weak references.
 - `tools/blood-cov`: line coverage for Blood code.
 - `tools/blood-style`: naming checks and a formatter for Blood code.

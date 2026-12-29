@@ -109,13 +109,26 @@ priv fn class_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
 
     let path_e = std.meta.str_lit(mut b, info.path)
     let name_e = std.meta.str_lit(mut b, name)
-    items.push(trait_impl(s.trait_def, self_t, [("path", path_e), ("name", name_e)]))
+    let key_def = std.meta.emitted_def(items.len())
+    items.push(table_key(mut b, s, info.name, self_t)?)
+    let key_e = std.meta.push_expr(mut b, .Def { target: key_def, type_args: [] })
+    items.push(trait_impl(s.trait_def, self_t, [("path", path_e), ("name", name_e), ("table_key", key_e)]))
     items.push(trait_impl(std.meta.declared_use(s, "py.Holds")?, self_t, [("kept", kept)]))
     let from_val: std.meta.Expr = quote { $copied::<$self_t>($v)? }
     let want: std.meta.Expr = quote { $instance::<$self_t>() }
     items.push(trait_impl(std.meta.declared_use(s, "py.FromPy")?, self_t, [("from_val", from_val), ("want", want)]))
     items.push(trait_impl(std.meta.declared_use(s, "py.IntoPy")?, self_t, [("into_val", into_val)]))
     std.meta.items(b, items)
+}
+
+/// `const {T}_PY_KEY`, which opens the class's table. Computing it takes longer than using it.
+priv fn table_key(mut b: std.meta.Builder, s: std.meta.Schema, name: str, self_t: std.meta.Ty) -> std.meta.Item
+    fails { std.meta.Refused } {
+    let cell_t = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "std.Option")?, args: [self_t] })
+    let table_t = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "std.SlotMap")?, args: [cell_t] })
+    let key_t = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "std.hot.BoxKey")?, args: [table_t] })
+    let make = std.meta.declared_use(s, "std.hot.box_key")?
+    .Const { name: "${name}_PY_KEY", ty: key_t, value: quote { $make::<$table_t>() } }
 }
 
 priv fn trait_impl(trait_def: std.meta.Def, self_type: std.meta.Ty, fns: Vec<(str, std.meta.Expr)>) -> std.meta.Item {

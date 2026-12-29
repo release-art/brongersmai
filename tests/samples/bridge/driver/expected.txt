@@ -38,7 +38,7 @@ methods: setter without its name: refused: x: its name must start with `set_`, o
 methods: this of no type: refused: x: `this` must be of the type of the class, or a `py.Of` of it
 methods: changed enum: refused: x: a method can't change an enum: return a new value instead
 methods: not a service: refused: : `@derive(py.Methods)` needs a `service`
-class: struct: 6 items
-class: enum of constants: 6 items
-class: enum with fields: 6 items
+class: struct: 7 items
+class: enum of constants: 7 items
+class: enum with fields: 7 items
 class: neither: refused: : `@derive(py.Class)` needs a `struct` or an `enum`
