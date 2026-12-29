@@ -54,7 +54,7 @@ _CLOSING = {"(": ")", "[": "]", "{": "}"}
 # From the end of a signature's part to its next brace. The signature goes on over a line break only before a clause.
 _TO_BRACE = re.compile(r"(?:[^\n{=]|\n(?=\s*(?:needs|fails|from|->|\{)))*\{")
 
-_LINE_ENTRY = re.compile(r"^0x[0-9a-f]+: (.+\.blood):(\d+)(?::\d+)?$", re.MULTILINE)
+_LINE_ENTRY = re.compile(r"^\s*LineEntry: \[.*?\): (.+\.blood):(\d+)(?::\d+)?$", re.MULTILINE)
 _LEFTOVER = re.compile(r"^(\d+): file = ", re.MULTILINE)
 _EXITED = re.compile(r"^Process \d+ exited with status = (-?\d+)", re.MULTILINE)
 _LAUNCH, _STATUS = "(lldb) process launch\n", "(lldb) process status\n"
@@ -99,12 +99,14 @@ def function_lines(source: str) -> list[range]:
 
 def _lldb(commands: Sequence[str], command: Sequence[str]) -> str:
     """Run lldb's commands on a program and return all that both printed."""
+    # Looking up a file that has no code is an error. It must not stop the rest, and the script is too late to say so.
+    go_on = "settings set interpreter.stop-command-source-on-error false"
     with tempfile.NamedTemporaryFile("w", suffix=".lldb") as script:
         script.write("\n".join(commands) + "\n")
         script.flush()
         try:
             done = subprocess.run(
-                ["lldb", "--no-lldbinit", "--batch", "--source", script.name, "--", *command],
+                ["lldb", "--no-lldbinit", "--batch", "-O", go_on, "--source", script.name, "--", *command],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -121,33 +123,40 @@ def _quoted(value: Path) -> str:
     return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def lines_with_code(binary: Path, source: Path) -> dict[Path, frozenset[int]]:
-    """The lines of each Blood file under `source` that hold code, by the binary's debug information."""
-    sources = [path for path in sorted(source.resolve().rglob("*.blood")) if not _NOT_MEASURED.search(path.name)]
-    # One command for all: lldb warns about a name it has no lines for, but fails, and stops, if it knows none of them.
-    names = " ".join(sorted({_quoted(Path(path.name)) for path in sources}))
-    table = _lldb([f"target modules dump line-table {names}"], [str(binary)])
+def lines_with_code(binary: Path, source: Path) -> dict[Path, FileCoverage]:
+    """The lines of each Blood file under `source` that hold code.
+
+    Those the compiler left out of the binary are missed already, whatever runs.
+    """
+    texts = {
+        path: path.read_text(encoding="utf-8")
+        for path in sorted(source.resolve().rglob("*.blood"))
+        if not _NOT_MEASURED.search(path.name)
+    }
+    # Line by line: Blood can split a file over several compile units, and `dump line-table` shows only the first.
+    places = {(path.name, line) for path, text in texts.items() for line in range(1, len(text.splitlines()) + 1)}
+    lookups = [f"image lookup --verbose --file {_quoted(Path(name))} --line {line}" for name, line in sorted(places)]
     compiled: dict[Path, set[int]] = {}
-    for path, line in _LINE_ENTRY.findall(table):
+    for path, line in _LINE_ENTRY.findall(_lldb(lookups, [str(binary)])):
         compiled.setdefault(Path(path).resolve(), set()).add(int(line))
-    if compiled.keys().isdisjoint(sources):
+    if compiled.keys().isdisjoint(texts):
         raise BloodCovError(
             f"{binary} has no line information for {source}: build it from there with `blood build --dev --symbols`"
         )
-    found: dict[Path, frozenset[int]] = {}
-    for path in sources:
-        text = path.read_text(encoding="utf-8")
+    found: dict[Path, FileCoverage] = {}
+    for path, text in texts.items():
         lines = compiled.get(path, set())
-        dropped = [body for body in function_lines(text) if lines.isdisjoint(body)]
-        if counted := lines.union(*dropped) - _nothing_to_run(text):
-            found[path] = frozenset(counted)
+        dropped = {line for body in function_lines(text) if lines.isdisjoint(body) for line in body}
+        if counted := (lines | dropped) - _nothing_to_run(text):
+            found[path] = FileCoverage(lines=frozenset(counted), missed=frozenset(counted & dropped))
     return found
 
 
 def measure(binary: Path, source: Path, command: Sequence[str]) -> Run:
     """Run `command`, which loads or is `binary`, and record which lines of the Blood files under `source` ran."""
     files = lines_with_code(binary, source)
-    places = [(path, line) for path, lines in files.items() for line in sorted(lines)]
+    # Only where there is code: on any other line, some versions of lldb move the breakpoint to the next one that has.
+    places = [(path, line) for path, file in files.items() for line in sorted(file.lines - file.missed)]
     printed = _lldb(
         [
             "settings set target.process.stop-on-exec false",  # some Pythons start another program first
@@ -167,8 +176,8 @@ def measure(binary: Path, source: Path, command: Sequence[str]) -> Run:
         status=int(exited[1]),
         output=output,
         files={
-            path: FileCoverage(lines=lines, missed=frozenset(line for line in lines if (path, line) in left))
-            for path, lines in files.items()
+            path: FileCoverage(lines=file.lines, missed=file.missed | {line for at, line in left if at == path})
+            for path, file in files.items()
         },
     )
 

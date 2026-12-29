@@ -97,6 +97,16 @@ def test_tests_and_manifests_are_not_measured(tmp_path: Path) -> None:
     assert [path.name for path in blood_cov.lines_with_code(built, project)] == ["main.blood"]
 
 
+def test_code_that_blood_splits_over_compile_units_is_all_found(tmp_path: Path) -> None:
+    library = Path(__file__).parent / "sample_library"
+    built = _build(library, tmp_path / "library", "sample", "--emit", "cdylib", "--dev", "--symbols")
+
+    file = blood_cov.lines_with_code(built, library)[library / "library.blood"]
+
+    assert (library / "library.blood").read_text().splitlines().index("    n * 2") + 1 in file.lines
+    assert not file.missed, "every function is in the library"
+
+
 def test_a_file_without_functions_is_left_out_of_the_report(binary: Path) -> None:
     assert (SAMPLE / "limits.blood").exists()
     assert list(blood_cov.lines_with_code(binary, SAMPLE)) == [SAMPLE / "main.blood"]

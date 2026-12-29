@@ -1,0 +1,19 @@
+namespace sample
+
+@export("sample_twice")
+pub fn sample_twice(n: u64) -> u64 {
+    n * 2
+}
+
+@export("sample_length")
+pub fn sample_length(text: [u8]) -> u64 {
+    describe(text.len()).len()
+}
+
+@inline(never)
+fn describe(n: u64) -> str {
+    if n > 2 {
+        return "many"
+    }
+    "few and $n"
+}
