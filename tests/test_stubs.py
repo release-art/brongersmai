@@ -69,6 +69,8 @@ def test_pyright_accepts_code_that_uses_the_stubs(extensions: Path, tmp_path: Pa
         assert_type(objects.echo_point(Dot(1.0))["class"], int)
         assert_type(objects.echo_settings({"name": "a", "sizes": (1, 2)})["sizes"], list[int])
         assert_type(kitchen.objects.echo_two((1, "a")), tuple[int, str])
+        lists = {"a": [1]}
+        objects.echo_dict(lists)
         objects.echo_shape("Empty")
         objects.echo_shape(Dot(1.0))
         objects.echo_shape((1, 2.0))
@@ -105,7 +107,7 @@ def test_a_stub_is_valid_python_whatever_names_the_blood_code_has(tmp_path: Path
         }
         pub layer Small.Live: Small {
             fn never() -> i64 { 1 }
-            fn list(v: Vec<Wrapped<i64>>) -> Wrapped<str> { Wrapped<str> { value: "" } }
+            fn list(v: Vec<Wrapped<i64>>) -> Wrapped<str> { Wrapped<str> { value: "", int: 1 } }
             fn after(when: When, lists: Vec<Wrapped<f64>>) -> When { when }
         }
 
@@ -115,7 +117,7 @@ def test_a_stub_is_valid_python_whatever_names_the_blood_code_has(tmp_path: Path
         pub layer More.Live: More { fn boxes(v: Box_) -> Vec<Box_> { [v] } }
 
         @derive(py.FromPy, py.IntoPy)
-        pub struct Wrapped<T> { value: T }
+        pub struct Wrapped<T> { value: T, int: i64 }
 
         /// A conversion by hand.
         @derive(Copy)
@@ -160,13 +162,17 @@ def test_a_stub_is_valid_python_whatever_names_the_blood_code_has(tmp_path: Path
 
         class _WrappedLike(typing.Protocol):
             @property
-            def value(self) -> int: ...
+            def value(self) -> builtins.int: ...
+            @property
+            def int(self) -> builtins.int: ...
 
-        _Wrapped = typing.TypedDict("_Wrapped", {'value': str})
+        _Wrapped = typing.TypedDict("_Wrapped", {'value': str, 'int': int})
 
         class _WrappedLike_(typing.Protocol):
             @property
             def value(self) -> float: ...
+            @property
+            def int(self) -> builtins.int: ...
 
         class BloodTrap(BaseException):
             """A crash in Blood code."""

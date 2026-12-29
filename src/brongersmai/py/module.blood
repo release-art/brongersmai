@@ -514,7 +514,7 @@ priv fn operation_hints(
             .Named { args, .. } if starred && !args.is_empty() => args[args.len() - 1]
             _ => p.ty
         }
-        hints.push(if bound { std.meta.str_lit(mut b, "") } else { argument_hint(mut b, s, ty)? })
+        hints.push(if bound { std.meta.str_lit(mut b, "") } else { hint_of_type(mut b, s, "argument", ty)? })
     }
     let ty = op.sig.return_type
     let name = op.sig.name
@@ -524,23 +524,17 @@ priv fn operation_hints(
         if own {
             std.meta.str_lit(mut b, "typing.Self")
         } else if next && std.meta.instance_item(s, ty, "std.Option") is .Some(item) {
-            result_hint(mut b, s, item)?
+            hint_of_type(mut b, s, "result", item)?
         } else {
-            result_hint(mut b, s, ty)?
+            hint_of_type(mut b, s, "result", ty)?
         },
     )
 }
 
-priv fn argument_hint(mut b: std.meta.Builder, s: std.meta.Schema, ty: std.meta.Ty) -> std.meta.Expr
+/// The hint of a type, as an `argument` or a `result`.
+priv fn hint_of_type(mut b: std.meta.Builder, s: std.meta.Schema, use: str, ty: std.meta.Ty) -> std.meta.Expr
     fails { std.meta.Refused } {
-    let hint = std.meta.declared_use(s, "py.internal.argument_hint")?
-    let known = std.meta.param(mut b, 0)
-    quote { $hint::<$ty>(mut $known) }
-}
-
-priv fn result_hint(mut b: std.meta.Builder, s: std.meta.Schema, ty: std.meta.Ty) -> std.meta.Expr
-    fails { std.meta.Refused } {
-    let hint = std.meta.declared_use(s, "py.internal.result_hint")?
+    let hint = std.meta.declared_use(s, "py.internal.${use}_hint")?
     let known = std.meta.param(mut b, 0)
     quote { $hint::<$ty>(mut $known) }
 }

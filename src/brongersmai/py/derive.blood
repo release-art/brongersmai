@@ -88,18 +88,20 @@ priv fn fields_want(
     }
     let first: std.meta.Expr = quote { [..$names] }
     let second: std.meta.Expr = quote { [..$wants] }
-    want_of(mut b, s, variant, [first, second])?
+    positional_of(mut b, s, "py.Want", variant, [first, second])?
 }
 
-priv fn want_of(
+/// A variant of one of the bridge's enums, with these values.
+priv fn positional_of(
     mut b: std.meta.Builder,
     s: std.meta.Schema,
+    of: str,
     variant: str,
     move values: Vec<std.meta.Expr>,
 ) -> std.meta.Expr fails { std.meta.Refused } {
     std.meta.positional_variant(
         mut b,
-        std.meta.declared_use(s, "py.Want")?,
+        std.meta.declared_use(s, of)?,
         variant,
         [std.meta.FieldInit { name: "$i", value: values[i] } for i in 0..values.len()],
     )
@@ -309,8 +311,7 @@ priv fn into_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
 
 priv fn val_of(mut b: std.meta.Builder, s: std.meta.Schema, variant: str, value: std.meta.Expr) -> std.meta.Expr
     fails { std.meta.Refused } {
-    let val = std.meta.declared_use(s, "py.Val")?
-    std.meta.positional_variant(mut b, val, variant, [std.meta.FieldInit { name: "0", value }])
+    positional_of(mut b, s, "py.Val", variant, [value])?
 }
 
 /// A dict of the fields that [[bindings]] bound.
@@ -357,10 +358,10 @@ priv fn enum_shape(
         shapes.push(
             if w.fields.is_empty() {
                 let text = std.meta.str_lit(mut b, w.name)
-                shape_of(mut b, s, "Literal", [text])?
+                positional_of(mut b, s, "py.Shape", "Literal", [text])?
             } else if std.meta.is_positional(w.fields) {
                 let ty = unnamed(mut b, w.fields)
-                shape_of(mut b, s, "Type", [quote { $part::<$ty>() }])?
+                positional_of(mut b, s, "py.Shape", "Type", [quote { $part::<$ty>() }])?
             } else {
                 // Only a struct is read by its keys.
                 named_shape(mut b, s, "$name${w.name}$suffix", w.fields, part, suffix.is_empty())?
@@ -369,21 +370,7 @@ priv fn enum_shape(
     }
     let whole = std.meta.str_lit(mut b, "$name$suffix")
     let all: std.meta.Expr = quote { [..$shapes] }
-    shape_of(mut b, s, "Any", [whole, all])?
-}
-
-priv fn shape_of(
-    mut b: std.meta.Builder,
-    s: std.meta.Schema,
-    variant: str,
-    move values: Vec<std.meta.Expr>,
-) -> std.meta.Expr fails { std.meta.Refused } {
-    std.meta.positional_variant(
-        mut b,
-        std.meta.declared_use(s, "py.Shape")?,
-        variant,
-        [std.meta.FieldInit { name: "$i", value: values[i] } for i in 0..values.len()],
-    )
+    positional_of(mut b, s, "py.Shape", "Any", [whole, all])?
 }
 
 /// The shape of an object or a dict with these fields.
@@ -404,5 +391,5 @@ priv fn named_shape(
     let name_e = std.meta.str_lit(mut b, name)
     let names_e: std.meta.Expr = quote { [..$names] }
     let hints_e: std.meta.Expr = quote { [..$hints] }
-    shape_of(mut b, s, if keys { "Keys" } else { "Attributes" }, [name_e, names_e, hints_e])?
+    positional_of(mut b, s, "py.Shape", if keys { "Keys" } else { "Attributes" }, [name_e, names_e, hints_e])?
 }

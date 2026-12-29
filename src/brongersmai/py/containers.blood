@@ -55,7 +55,8 @@ impl<K: FromPy + Eq + Hash, V: FromPy> FromPy for Map<K, V> {
         out
     }
     fn want() -> Want { .Dict({ => FromPy.want<K>() }, { => V.want() }) }
-    fn hint(mut known: Hints) -> str { "dict[${FromPy.hint<K>(mut known)}, ${V.hint(mut known)}]" }
+    // It must be a dict. But type checkers would refuse a `dict[str, list[int]]` for a `dict[str, Sequence[int]]`.
+    fn hint(mut known: Hints) -> str { "collections.abc.Mapping[${FromPy.hint<K>(mut known)}, ${V.hint(mut known)}]" }
 }
 
 impl<T: IntoPy> IntoPy for Vec<T> {

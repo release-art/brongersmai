@@ -195,7 +195,10 @@ class _Writer:
 
     def _type(self, index: str, one: _Type) -> str:
         name = self._extension.names[index]
-        parts = [(part, self._hint(hint, self._module)) for part, hint in one.parts]
+        # An object's attributes can have the names of built-in types.
+        unset: dict[str, dict[str, _Function]] = {part: {} for part, _ in one.parts}
+        scope = _Scope(name=name, doc="", properties=unset) if one.kind == "attributes" else self._module
+        parts = [(part, self._hint(hint, scope)) for part, hint in one.parts]
         self._imports.add("typing")
         if one.kind == "alias":
             return f"{name}: typing.TypeAlias = {parts[0][1]}"

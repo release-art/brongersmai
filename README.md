@@ -156,7 +156,7 @@ Every build writes type stubs for the extension, with your names, defaults and d
 They are in the wheel, and an editable install puts them in the project.
 
 - Arguments are typed by what they accept, and results by what they are: a `Vec<i64>` parameter is `Sequence[int]`, and a
-  `Vec<i64>` result is `list[int]`.
+  `Vec<i64>` result is `list[int]`. A `Map` parameter is a `Mapping`, though only a dict will do.
 - `py.Object` is `object` as a parameter and `Any` as a result.
 - For a conversion by hand, `fn hint(mut known: py.Hints) -> str` in the `impl` gives the type, such as `"datetime.date"`.
 

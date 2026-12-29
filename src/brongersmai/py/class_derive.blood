@@ -264,7 +264,7 @@ priv fn struct_field(
         let body: std.meta.Expr = quote { $ret::<$(f.ty)>($copy) }
         let number = add_with_value(mut b, s, self_t, [], false, body, mut members)?
         put(mut members.fields, ["getter", number, name.clone(), f.doc.trim(), "self", "", "/", ""])
-        push_all(mut members.field_hints, [std.meta.str_lit(mut b, ""), result_hint(mut b, s, f.ty)?])
+        members.field_hints.append_cloned([std.meta.str_lit(mut b, ""), hint_of_type(mut b, s, "result", f.ty)?])
     }
     if std.meta.attr_bool(f.attrs, "set")? {
         let arg = std.meta.declared_use(s, "py.internal.arg")?
@@ -280,11 +280,9 @@ priv fn struct_field(
         let number = add_with_value(mut b, s, self_t, steps, true, body, mut members)?
         put(mut members.fields, ["setter", number, name.clone(), f.doc.trim(), "self", "", name, "", "/", ""])
         let none = std.meta.str_lit(mut b, "")
-        push_all(mut members.field_hints, [none, argument_hint(mut b, s, f.ty)?, none])
+        members.field_hints.append_cloned([none, hint_of_type(mut b, s, "argument", f.ty)?, none])
     }
 }
-
-priv fn push_all(mut hints: Vec<std.meta.Expr>, more: Vec<std.meta.Expr>) { for one in more { hints.push(one) } }
 
 /// A variant's name in Python.
 priv fn variant_name(w: std.meta.Variant) -> str fails { std.meta.Refused } {
@@ -313,7 +311,7 @@ priv fn enum_repr(
     let body: std.meta.Expr = quote { $ret::<$str_t>($text) }
     let number = add_with_value(mut b, s, self_t, [], false, body, mut members)?
     put(mut members.fields, ["method", number, "__repr__", "__repr__(self, /)\n--\n\n", "self", "", "/", ""])
-    push_all(mut members.field_hints, [std.meta.str_lit(mut b, ""), std.meta.str_lit(mut b, "str")])
+    members.field_hints.append_cloned([std.meta.str_lit(mut b, ""), std.meta.str_lit(mut b, "str")])
 }
 
 /// The constant for a variant, in an enum without fields.
@@ -328,7 +326,7 @@ priv fn constant(
     let body = filling(mut b, s, self_t, [], made)?
     let number = add(mut b, mut members, body)
     put(mut members.fields, ["unit", number, variant_name(w)?, "", ""])
-    members.field_hints.push(result_hint(mut b, s, self_t)?)
+    members.field_hints.push(hint_of_type(mut b, s, "result", self_t)?)
 }
 
 /// Run `steps`, and give the new instance, which comes after as many arguments, the value `made`.
@@ -382,7 +380,7 @@ priv fn subclass(
         let param = parameter(names[i], w.fields[i].ty)
         param.attrs = w.fields[i].attrs.clone()
         params.push(param)
-        members.variant_hints.push(argument_hint(mut b, s, w.fields[i].ty)?)
+        members.variant_hints.push(hint_of_type(mut b, s, "argument", w.fields[i].ty)?)
     }
     members.variant_hints.push(std.meta.str_lit(mut b, "typing.Self"))
     let Signature { text, spec } = signature("def", params)?
@@ -408,7 +406,7 @@ priv fn subclass(
         let matched = std.meta.match_expr(mut b, this, arms)
         let getter = add_with_value(mut b, s, self_t, [], false, matched, mut members)?
         put(mut members.variants, ["getter", getter, names[i].clone(), f.doc.trim(), "self", "", "/", ""])
-        push_all(mut members.variant_hints, [std.meta.str_lit(mut b, ""), result_hint(mut b, s, f.ty)?])
+        members.variant_hints.append_cloned([std.meta.str_lit(mut b, ""), hint_of_type(mut b, s, "result", f.ty)?])
     }
 }
 

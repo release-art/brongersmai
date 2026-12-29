@@ -90,7 +90,7 @@ class build_ext(_build_ext):  # noqa: N801  setuptools' own name, which the user
         folder = self._companions(ext)
         folder.mkdir(parents=True, exist_ok=True)
         for name, text in stubs(ext.name, _run_blood(workspace, "run", "glue.main").decode()).items():
-            (folder / f"{name or '__init__'}.pyi").write_text(text)
+            (folder / f"{name or '__init__'}.pyi").write_text(text, encoding="utf-8")
         (folder / "py.typed").touch()
         shutil.copy(_LICENCES, folder)
 
