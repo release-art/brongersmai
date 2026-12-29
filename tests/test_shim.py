@@ -107,8 +107,14 @@ def test_every_line_of_the_bridge_in_blood_runs(
     assert derived.status == 0, derived.output + derived.errors
     assert derived.output == (SAMPLES / "driver/expected.txt").read_text()
 
+    # And only the build's own program uses the type hints.
+    printer = tmp_path / "stubs.out"
+    subprocess.run([blood, "build", "glue.main", "--dev", "--symbols", "-o", printer], cwd=workspace, check=True)
+    printed = blood_cov.measure(printer, workspace, [str(printer)])
+    assert printed.status == 0, printed.output + printed.errors
+
     missed: dict[str, frozenset[int]] = {}
-    for run, folder in ((called, workspace), (derived, tmp_path)):
+    for run, folder in ((called, workspace), (derived, tmp_path), (printed, workspace)):
         for path, file in run.files.items():
             if path.parent == (folder / "py").resolve():
                 missed[path.name] = missed.get(path.name, file.missed) & file.missed

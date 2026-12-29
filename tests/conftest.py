@@ -4,7 +4,8 @@ import fcntl
 import importlib
 import os
 import sys
-from collections.abc import Callable, Iterator, Sequence
+import textwrap
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 
@@ -46,6 +47,30 @@ def build(folder: Path, extensions: Sequence[Extension], *, debug: bool = False)
     with (ROOT / ".blood/tests.lock").open("w") as lock:  # on macOS, builds that share a new cache can fail
         fcntl.flock(lock, fcntl.LOCK_EX)
         command.run()
+
+
+def build_small(
+    folder: Path,
+    code: str,
+    *,
+    submodules: Mapping[str, str] | None = None,
+    classes: Mapping[str, str | None] | None = None,
+) -> Path:
+    """Build an extension called `small` from the service `small.Small`. Returns its file."""
+    package = folder / "code/small"
+    package.mkdir(parents=True)
+    settings = """\
+        Package {
+            name: "small"
+            src: "."
+            caps: []
+            deps: [Dep { name: "py", allow_ffi: true }]
+        }
+        """
+    (package / "package.blood").write_text(textwrap.dedent(settings))
+    (package / "small.blood").write_text("namespace small\n\n" + textwrap.dedent(code))
+    build(folder, [BloodExtension("small", str(package), "small.Small", submodules=submodules, classes=classes)])
+    return extension_file(folder, "small")
 
 
 @pytest.fixture(scope="session")

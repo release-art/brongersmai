@@ -42,6 +42,7 @@ pub struct Class.Attrs {
         "impl IntoPy for {T}",
         "fn {T}.Py.dispatch",
         "fn {T}.Py.spec",
+        "fn {T}.Py.hints",
         "const {T}_PY_KEY",
     ],
     uses: [
@@ -73,6 +74,10 @@ pub struct Class.Attrs {
         py.internal.fresh,
         py.internal.constant,
         py.internal.class_spec,
+        Hints,
+        py.internal.argument_hint,
+        py.internal.result_hint,
+        py.internal.all_hints,
     ],
 )
 pub trait Class {
@@ -298,10 +303,12 @@ impl<T: Class> FromPy for Of<T> {
         match v { .Instance(object, _) => Of<T> { handle: object.handle }, _ => fail Mismatch.Type(T.name()) }
     }
     fn want() -> Want { .Instance(T.path()) }
+    fn hint(mut known: Hints) -> str { "{${T.path()}}" }
 }
 
-impl<T> IntoPy for Of<T> {
+impl<T: Class> IntoPy for Of<T> {
     fn into_val(move v: Of<T>) -> Val { .Object(Object { handle: v.handle }) }
+    fn hint(mut known: Hints) -> str { "{${T.path()}}" }
 }
 
 /// Make an instance.

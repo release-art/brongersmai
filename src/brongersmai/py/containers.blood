@@ -27,6 +27,7 @@ impl<T: FromPy> FromPy for Vec<T> {
         out
     }
     fn want() -> Want { .List({ => T.want() }) }
+    fn hint(mut known: Hints) -> str { "collections.abc.Sequence[${T.hint(mut known)}]" }
 }
 
 impl<T: FromPy + Eq + Hash> FromPy for Set<T> {
@@ -37,6 +38,10 @@ impl<T: FromPy + Eq + Hash> FromPy for Set<T> {
         out
     }
     fn want() -> Want { .Set({ => FromPy.want<T>() }) }
+    fn hint(mut known: Hints) -> str {
+        let item = FromPy.hint<T>(mut known)
+        "set[$item] | frozenset[$item]"
+    }
 }
 
 impl<K: FromPy + Eq + Hash, V: FromPy> FromPy for Map<K, V> {
@@ -50,20 +55,24 @@ impl<K: FromPy + Eq + Hash, V: FromPy> FromPy for Map<K, V> {
         out
     }
     fn want() -> Want { .Dict({ => FromPy.want<K>() }, { => V.want() }) }
+    fn hint(mut known: Hints) -> str { "dict[${FromPy.hint<K>(mut known)}, ${V.hint(mut known)}]" }
 }
 
 impl<T: IntoPy> IntoPy for Vec<T> {
     fn into_val(move v: Vec<T>) -> Val { .List([T.into_val(move x) for x in move v]) }
+    fn hint(mut known: Hints) -> str { "list[${T.hint(mut known)}]" }
 }
 
 impl<T: IntoPy + Clone> IntoPy for Set<T> {
     fn into_val(move v: Set<T>) -> Val { .Set([IntoPy.into_val<T>(move x) for x in move v.items()]) }
+    fn hint(mut known: Hints) -> str { "set[${IntoPy.hint<T>(mut known)}]" }
 }
 
 impl<K: IntoPy, V: IntoPy> IntoPy for Map<K, V> {
     fn into_val(move v: Map<K, V>) -> Val {
         .Dict([(K.into_val(move key), V.into_val(move value)) for (key, value) in move v.into_entries()])
     }
+    fn hint(mut known: Hints) -> str { "dict[${K.hint(mut known)}, ${V.hint(mut known)}]" }
 }
 
 /// The items of a tuple of `count`.
@@ -81,6 +90,7 @@ impl<A: FromPy> FromPy for (A,) {
         (py.internal.part(mut items, 0, "item 0")?,)
     }
     fn want() -> Want { .Tuple([{ => A.want() }]) }
+    fn hint(mut known: Hints) -> str { "tuple[${A.hint(mut known)}]" }
 }
 
 impl<A: FromPy, B: FromPy> FromPy for (A, B) {
@@ -89,6 +99,7 @@ impl<A: FromPy, B: FromPy> FromPy for (A, B) {
         (py.internal.part(mut items, 0, "item 0")?, py.internal.part(mut items, 1, "item 1")?)
     }
     fn want() -> Want { .Tuple([{ => A.want() }, { => B.want() }]) }
+    fn hint(mut known: Hints) -> str { "tuple[${A.hint(mut known)}, ${B.hint(mut known)}]" }
 }
 
 impl<A: FromPy, B: FromPy, C: FromPy> FromPy for (A, B, C) {
@@ -101,6 +112,7 @@ impl<A: FromPy, B: FromPy, C: FromPy> FromPy for (A, B, C) {
         )
     }
     fn want() -> Want { .Tuple([{ => A.want() }, { => B.want() }, { => C.want() }]) }
+    fn hint(mut known: Hints) -> str { "tuple[${A.hint(mut known)}, ${B.hint(mut known)}, ${C.hint(mut known)}]" }
 }
 
 impl<A: FromPy, B: FromPy, C: FromPy, D: FromPy> FromPy for (A, B, C, D) {
@@ -114,6 +126,9 @@ impl<A: FromPy, B: FromPy, C: FromPy, D: FromPy> FromPy for (A, B, C, D) {
         )
     }
     fn want() -> Want { .Tuple([{ => A.want() }, { => B.want() }, { => C.want() }, { => D.want() }]) }
+    fn hint(mut known: Hints) -> str {
+        "tuple[${A.hint(mut known)}, ${B.hint(mut known)}, ${C.hint(mut known)}, ${D.hint(mut known)}]"
+    }
 }
 
 impl<A: FromPy, B: FromPy, C: FromPy, D: FromPy, E: FromPy> FromPy for (A, B, C, D, E) {
@@ -128,6 +143,9 @@ impl<A: FromPy, B: FromPy, C: FromPy, D: FromPy, E: FromPy> FromPy for (A, B, C,
         )
     }
     fn want() -> Want { .Tuple([{ => A.want() }, { => B.want() }, { => C.want() }, { => D.want() }, { => E.want() }]) }
+    fn hint(mut known: Hints) -> str {
+        "tuple[${A.hint(mut known)}, ${B.hint(mut known)}, ${C.hint(mut known)}, ${D.hint(mut known)}, ${E.hint(mut known)}]"
+    }
 }
 
 impl<A: FromPy, B: FromPy, C: FromPy, D: FromPy, E: FromPy, F: FromPy> FromPy for (A, B, C, D, E, F) {
@@ -145,6 +163,9 @@ impl<A: FromPy, B: FromPy, C: FromPy, D: FromPy, E: FromPy, F: FromPy> FromPy fo
     fn want() -> Want {
         .Tuple([{ => A.want() }, { => B.want() }, { => C.want() }, { => D.want() }, { => E.want() }, { => F.want() }])
     }
+    fn hint(mut known: Hints) -> str {
+        "tuple[${A.hint(mut known)}, ${B.hint(mut known)}, ${C.hint(mut known)}, ${D.hint(mut known)}, ${E.hint(mut known)}, ${F.hint(mut known)}]"
+    }
 }
 
 impl<A: IntoPy> IntoPy for (A,) {
@@ -152,6 +173,7 @@ impl<A: IntoPy> IntoPy for (A,) {
         let (a,) = move v
         .Tuple([A.into_val(move a)])
     }
+    fn hint(mut known: Hints) -> str { "tuple[${A.hint(mut known)}]" }
 }
 
 impl<A: IntoPy, B: IntoPy> IntoPy for (A, B) {
@@ -159,6 +181,7 @@ impl<A: IntoPy, B: IntoPy> IntoPy for (A, B) {
         let (a, b) = move v
         .Tuple([A.into_val(move a), B.into_val(move b)])
     }
+    fn hint(mut known: Hints) -> str { "tuple[${A.hint(mut known)}, ${B.hint(mut known)}]" }
 }
 
 impl<A: IntoPy, B: IntoPy, C: IntoPy> IntoPy for (A, B, C) {
@@ -166,6 +189,7 @@ impl<A: IntoPy, B: IntoPy, C: IntoPy> IntoPy for (A, B, C) {
         let (a, b, c) = move v
         .Tuple([A.into_val(move a), B.into_val(move b), C.into_val(move c)])
     }
+    fn hint(mut known: Hints) -> str { "tuple[${A.hint(mut known)}, ${B.hint(mut known)}, ${C.hint(mut known)}]" }
 }
 
 impl<A: IntoPy, B: IntoPy, C: IntoPy, D: IntoPy> IntoPy for (A, B, C, D) {
@@ -173,12 +197,18 @@ impl<A: IntoPy, B: IntoPy, C: IntoPy, D: IntoPy> IntoPy for (A, B, C, D) {
         let (a, b, c, d) = move v
         .Tuple([A.into_val(move a), B.into_val(move b), C.into_val(move c), D.into_val(move d)])
     }
+    fn hint(mut known: Hints) -> str {
+        "tuple[${A.hint(mut known)}, ${B.hint(mut known)}, ${C.hint(mut known)}, ${D.hint(mut known)}]"
+    }
 }
 
 impl<A: IntoPy, B: IntoPy, C: IntoPy, D: IntoPy, E: IntoPy> IntoPy for (A, B, C, D, E) {
     fn into_val(move v: (A, B, C, D, E)) -> Val {
         let (a, b, c, d, e) = move v
         .Tuple([A.into_val(move a), B.into_val(move b), C.into_val(move c), D.into_val(move d), E.into_val(move e)])
+    }
+    fn hint(mut known: Hints) -> str {
+        "tuple[${A.hint(mut known)}, ${B.hint(mut known)}, ${C.hint(mut known)}, ${D.hint(mut known)}, ${E.hint(mut known)}]"
     }
 }
 
@@ -195,5 +225,8 @@ impl<A: IntoPy, B: IntoPy, C: IntoPy, D: IntoPy, E: IntoPy, F: IntoPy> IntoPy fo
                 F.into_val(move f),
             ],
         )
+    }
+    fn hint(mut known: Hints) -> str {
+        "tuple[${A.hint(mut known)}, ${B.hint(mut known)}, ${C.hint(mut known)}, ${D.hint(mut known)}, ${E.hint(mut known)}, ${F.hint(mut known)}]"
     }
 }

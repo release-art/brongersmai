@@ -9,28 +9,9 @@ from types import ModuleType
 import pytest
 from setuptools import Extension
 
-from brongersmai import BloodExtension, BuildError, Error
+from brongersmai import BuildError, Error
 
-from tests.conftest import build
-
-PACKAGE = """\
-    Package {
-        name: "small"
-        src: "."
-        caps: []
-        deps: [Dep { name: "py", allow_ffi: true }]
-    }
-    """
-
-
-def _build(folder: Path, code: str) -> Path:
-    """Build an extension called `small` from the service `small.Small`. Returns its file."""
-    package = folder / "small"
-    package.mkdir()
-    (package / "package.blood").write_text(textwrap.dedent(PACKAGE))
-    (package / "small.blood").write_text("namespace small\n\n" + textwrap.dedent(code))
-    build(folder, [BloodExtension("small", str(package), "small.Small")])
-    return folder / "small.abi3.so"
+from tests.conftest import build, build_small
 
 
 def _import(library: Path) -> ModuleType:
@@ -45,7 +26,7 @@ def _import(library: Path) -> ModuleType:
 def test_a_build_without_the_compiler_says_what_to_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", os.defpath)
     with pytest.raises(BuildError, match=r"^the Blood compiler is not on PATH: install Blood 0\.0\.26$") as caught:
-        _build(tmp_path, "")
+        build_small(tmp_path, "")
     assert isinstance(caught.value, Error)
 
 
@@ -82,14 +63,14 @@ def test_code_that_cannot_work_is_refused_by_the_compiler(
     code: str, message: str, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     with pytest.raises(BuildError, match=r"^the Blood code did not compile: the compiler's messages are above$"):
-        _build(tmp_path, code)
+        build_small(tmp_path, code)
     output = capfd.readouterr()
     assert message in output.out + output.err
 
 
 @pytest.mark.usefixtures("blood")
 def test_a_default_that_is_not_python_is_an_error_on_import(tmp_path: Path) -> None:
-    library = _build(
+    library = build_small(
         tmp_path,
         """\
         @derive(py.Module)
@@ -103,7 +84,7 @@ def test_a_default_that_is_not_python_is_an_error_on_import(tmp_path: Path) -> N
 
 @pytest.mark.usefixtures("blood")
 def test_an_error_with_an_unknown_base_is_an_error_on_import(tmp_path: Path) -> None:
-    library = _build(
+    library = build_small(
         tmp_path,
         """\
         @derive(Show)
@@ -122,7 +103,7 @@ def test_an_error_with_an_unknown_base_is_an_error_on_import(tmp_path: Path) -> 
 def test_a_python_built_for_two_processors_builds_for_ours(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CFLAGS", "-arch x86_64")
     monkeypatch.setenv("LDFLAGS", "-arch x86_64")
-    library = _build(
+    library = build_small(
         tmp_path,
         """\
         @derive(py.Module)

@@ -1,0 +1,102 @@
+/// Type hints, for the stubs of an extension. The build runs a program that prints them, so the extension has none of
+/// this. `_stubs.py` reads them.
+///
+/// In a hint, `{shop.Basket}` is the class for a Blood type, and `{0}` the first type in [[Hints]].
+namespace py
+
+/// The types that hints have needed so far, beside classes and Python's own.
+pub struct Hints { priv keys: Vec<str>, priv types: Vec<str> }
+
+/// How a derived conversion looks from Python.
+pub enum Shape {
+    /// A `str` with this value.
+    Literal(str),
+    Type(fn(mut Hints) -> str),
+    /// An object with these attributes, for a type of this name.
+    Attributes(str, Vec<str>, Vec<fn(mut Hints) -> str>),
+    /// A dict with these keys.
+    Keys(str, Vec<str>, Vec<fn(mut Hints) -> str>),
+    /// One of several.
+    Any(str, Vec<Shape>),
+}
+
+pub fn Hints.new() -> Hints { Hints { keys: [], types: [] } }
+
+pub fn py.internal.argument_hint<T: FromPy>(mut known: Hints) -> str { FromPy.hint<T>(mut known) }
+
+pub fn py.internal.result_hint<T: IntoPy>(mut known: Hints) -> str { IntoPy.hint<T>(mut known) }
+
+/// The same, for a part of a [[Shape]].
+pub fn py.internal.argument_part<T: FromPy>() -> fn(mut Hints) -> str { { mut known => FromPy.hint<T>(mut known) } }
+
+pub fn py.internal.result_part<T: IntoPy>() -> fn(mut Hints) -> str { { mut known => IntoPy.hint<T>(mut known) } }
+
+/// The hint for a type of this shape. `path` and the type's own parameters tell it from others.
+pub fn py.internal.shaped(mut known: Hints, path: str, parameters: Vec<fn(mut Hints) -> str>, shape: Shape) -> str {
+    let key = path.clone()
+    for parameter in parameters { key = "$key, ${parameter(mut known)}" }
+    for i in 0..known.keys.len() { if known.keys[i] == key { return "{$i}" } }
+    hint_of(mut known, key, shape)
+}
+
+priv fn hint_of(mut known: Hints, key: str, shape: Shape) -> str {
+    match shape {
+        .Literal(text) => "typing.Literal[\"$text\"]"
+        .Type(hint) => hint(mut known).clone()
+        .Attributes(name, names, hints) => with_parts(mut known, key, "attributes", name, names, hints)
+        .Keys(name, names, hints) => with_parts(mut known, key, "keys", name, names, hints)
+        .Any(name, shapes) => {
+            let index = reserve(mut known, key)
+            let ways: Vec<str> = []
+            for way in shapes {
+                let hint = hint_of(mut known, "$key.${ways.len()}", way)
+                // An enum can have a variant that is only the enum again.
+                if hint != "{$index}" { ways.push(hint) }
+            }
+            put(mut known.types[index], ["alias", name.clone(), std.text.join(ways, " | ")])
+            "{$index}"
+        }
+    }
+}
+
+/// Make place for a type before its parts, as one of them can be the same type.
+priv fn reserve(mut known: Hints, key: str) -> u64 {
+    known.keys.push(key.clone())
+    known.types.push("")
+    known.types.len() - 1
+}
+
+priv fn with_parts(
+    mut known: Hints,
+    key: str,
+    kind: str,
+    name: str,
+    names: Vec<str>,
+    hints: Vec<fn(mut Hints) -> str>,
+) -> str {
+    let index = reserve(mut known, key)
+    let text = ""
+    put(mut text, [kind.clone(), name.clone()])
+    for i in 0..names.len() {
+        let hint = hints[i]
+        put(mut text, [names[i].clone(), hint(mut known).clone()])
+    }
+    put(mut text, [""])
+    known.types[index] = text
+    "{$index}"
+}
+
+/// A service's hints, or those of a class: of its fields, its `service` and its variants. Each ends in a zero byte.
+pub fn py.internal.all_hints(fields: Vec<str>, methods: str, variants: Vec<str>) -> str {
+    let out = ""
+    put(mut out, fields)
+    out.push(methods)
+    put(mut out, variants)
+    out
+}
+
+/// All that `_stubs.py` needs: the specs, the hints for what is in them, and the types in those.
+pub fn py.internal.stub(known: Hints, specs: Vec<str>, hints: Vec<str>) -> str {
+    let parts: Vec<str> = [std.text.join(specs, ""), std.text.join(hints, ""), std.text.join(known.types, "")]
+    std.text.join(parts, "\x01")
+}

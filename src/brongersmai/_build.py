@@ -12,6 +12,8 @@ from pathlib import Path
 from setuptools import Extension, errors
 from setuptools.command.build_ext import build_ext as _build_ext
 
+from brongersmai._stubs import stubs
+
 BLOOD_VERSION = "0.0.26"
 # Every one: what the extension may use is for its own `package.blood` to say.
 _CAPABILITIES = ".Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Db, .Scheduler"
@@ -69,7 +71,8 @@ class build_ext(_build_ext):  # noqa: N801  setuptools' own name, which the user
             workspace = Path(self.build_temp) / f"{ext.name}-blood"
             write_workspace(workspace, ext)
             library = workspace / "glue.a"
-            _run_blood(workspace, ["--dev", "--symbols"] if self.debug else ["--release"], library)
+            options = ["--dev", "--symbols"] if self.debug else ["--release"]
+            _run_blood(workspace, "build", "glue", "--emit", "staticlib", *options, "-o", library.resolve())
             ext.sources = [str(workspace / _SHIM.name)]
             ext.extra_objects = [str(library)]
             ext.extra_link_args = [*ext.extra_link_args, *_HIDE_SYMBOLS]
@@ -77,7 +80,16 @@ class build_ext(_build_ext):  # noqa: N801  setuptools' own name, which the user
             # Python from python.org builds for both of macOS's processors, and Blood for one.
             self.compiler.compiler_so = _without_x86(self.compiler.compiler_so)
             self.compiler.linker_so = _without_x86(self.compiler.linker_so)
+            self._write_stubs(ext, workspace)
         super().build_extension(ext)
+
+    def _write_stubs(self, ext: BloodExtension, workspace: Path) -> None:
+        """Write the type stubs next to the extension, in the folder where Python would look for a package."""
+        folder = Path(self.get_ext_fullpath(ext.name)).parent / ext.name.rpartition(".")[2]
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, text in stubs(ext.name, _run_blood(workspace, "run", "glue.main").decode()).items():
+            (folder / f"{name or '__init__'}.pyi").write_text(text)
+        (folder / "py.typed").touch()
 
     def get_ext_filename(self, fullname: str) -> str:
         """Name the file so that every Python can import it: 3.15 adds its platform, which older ones don't know."""
@@ -103,6 +115,8 @@ def write_workspace(folder: Path, ext: BloodExtension) -> None:
         *(_module(layers, name, service) for name, service in ext.submodules.items()),
     ]
     cases = f"\n{' ' * 24}".join(f"{number} => {unit.dispatch}" for number, unit in enumerate(units))
+    specs = ", ".join(unit.spec for unit in units)
+    hints = f"\n{' ' * 16}".join(unit.hints for unit in units)
     shutil.copytree(_BRIDGE, folder / "py")
     shutil.copytree(ext.package, folder / package)
     shutil.copy(_SHIM, folder)
@@ -135,9 +149,20 @@ def write_workspace(folder: Path, ext: BloodExtension) -> None:
                     let function = operation & 0xffff_ffff
                     match operation >> 32 {{
                         {cases}
-                        _ => py.internal.spec([{", ".join(unit.spec for unit in units)}])
+                        _ => py.internal.spec([{specs}])
                     }}
                 }}
+            }}
+            """,
+        "glue/stubs.blood": f"""\
+            namespace glue
+
+            /// Print what `_stubs.py` needs.
+            pub fn main() needs {{ std.sys.Stdio }} fails {{ std.sys.IoError }} {{
+                let known = py.Hints.new()
+                let hints: Vec<str> = []
+                {hints}
+                std.sys.Stdio.write_out(py.internal.stub(known, [{specs}], hints))?
             }}
             """,
     }
@@ -151,6 +176,7 @@ class _Unit:
 
     dispatch: str
     spec: str
+    hints: str
 
 
 def _with(layers: str, service: str) -> str:
@@ -159,24 +185,30 @@ def _with(layers: str, service: str) -> str:
 
 
 def _module(layers: str, name: str, service: str) -> _Unit:
-    return _Unit(dispatch=_with(layers, service), spec=f'"module\\0{name}\\0", {service}.Py.spec()')
+    return _Unit(
+        dispatch=_with(layers, service),
+        spec=f'"module\\0{name}\\0", {service}.Py.spec()',
+        hints=f"hints.push({service}.Py.hints(mut known))",
+    )
 
 
 def _class(layers: str, name: str, service: str | None) -> _Unit:
     own = f"{name}.Py.dispatch(function, arguments)"
     if service is None:
-        return _Unit(dispatch=own, spec=f'{name}.Py.spec("")')
+        return _Unit(dispatch=own, spec=f'{name}.Py.spec("")', hints=f'hints.push({name}.Py.hints(mut known, ""))')
     return _Unit(
         # The number is `FIRST` in `class.blood`.
         dispatch=f"if function < 0x1000_0000 {{ {_with(layers, service)} }} else {{ {own} }}",
         spec=f"{name}.Py.spec({service}.Py.spec())",
+        hints=f"let own = {service}.Py.hints(mut known)\n{' ' * 16}hints.push({name}.Py.hints(mut known, own))",
     )
 
 
-def _run_blood(workspace: Path, options: list[str], library: Path) -> None:
+def _run_blood(workspace: Path, *arguments: str | Path) -> bytes:
     blood = shutil.which("blood")
     if blood is None:
         raise BuildError(f"the Blood compiler is not on PATH: install Blood {BLOOD_VERSION}")
-    command = [blood, "build", "glue", "--emit", "staticlib", *options]
-    if subprocess.run([*command, "-o", library.resolve()], cwd=workspace, check=False).returncode != 0:
+    done = subprocess.run([blood, *arguments], cwd=workspace, check=False, stdout=subprocess.PIPE)
+    if done.returncode != 0:
         raise BuildError("the Blood code did not compile: the compiler's messages are above")
+    return done.stdout

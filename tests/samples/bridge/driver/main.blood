@@ -1,16 +1,16 @@
 /// Call the bridge's derives as normal functions. The compiler runs it while it builds, where `blood-cov` can't see it.
 namespace driver
 
-/// The schemas' definitions, by index: the derived service, what the derive may use, a marker, and errors.
-priv const FIRST_USE: u64 = 1
+/// The schemas' definitions, by index: a marker, and errors.
 priv const DETACH: u64 = 6
 priv const RAISED: u64 = 5
 priv const FAULT: u64 = 7
 priv const ODD: u64 = 8
 priv const OTHER_FAULT: u64 = 9
 priv const NOT_AN_ERROR: u64 = 10
-/// The only type the operations need.
+/// The types that the operations need: text, and a list of it.
 priv const TEXT: std.meta.Ty = std.meta.Ty { id: 0 }
+priv const TEXTS: std.meta.Ty = std.meta.Ty { id: 1 }
 
 priv fn named(path: str, shape: std.meta.DefShape) -> std.meta.DefInfo {
     let name = path[(path.find(".") ?? 0) + 1..].clone()
@@ -54,10 +54,14 @@ priv fn schema(shape: std.meta.DefShape) -> std.meta.Schema {
             named("driver.Odd", .Enum { linear: false, variants: odd() }),
             named("other.Fault", .Struct { linear: false, fields: [] }),
             named("driver.NotAnError", .Other),
+            named("py.Hints", .Other),
+            named("py.internal.argument_hint", .Other),
+            named("py.internal.result_hint", .Other),
+            named("py.internal.all_hints", .Other),
         ],
-        types: [.Str],
+        types: [.Str, .Named { def: std.meta.Def { id: 0 }, args: [TEXT] }],
         implemented: [],
-        uses: [std.meta.Def { id } for id in FIRST_USE..DETACH],
+        uses: [std.meta.Def { id } for id in 1..15],
     }
 }
 
@@ -78,8 +82,15 @@ priv fn data(shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>) -> std.meta
         "py.internal.pass_over",
         "py.internal.val",
         "py.internal.entry",
+        "py.Hints",
+        "py.Shape",
+        "py.internal.argument_part",
+        "py.internal.result_part",
+        "py.internal.shaped",
     ]
-    let defs: Vec<std.meta.DefInfo> = [named("driver.Data", shape)]
+    let target = named("driver.Data", shape)
+    target.type_args = [TEXT]
+    let defs: Vec<std.meta.DefInfo> = [target]
     for name in helpers { defs.push(named(name, .Other)) }
     std.meta.Schema {
         target: std.meta.Def { id: 0 },
@@ -171,6 +182,7 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     derive("detached", [operation("a", [], [], [DETACH]), operation("b", [], [], [FAULT])])?
 
     let rest = parameter("p", [set("args")])
+    rest.ty = TEXTS
     let others = parameter("r", [set("kwargs")])
     derive("all others", [operation("a", [rest.clone(), parameter("q", []), others.clone()], [], [])])?
 
