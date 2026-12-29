@@ -41,6 +41,8 @@ pub enum Want {
     Object,
     /// `None`, or something else.
     Maybe(fn() -> Want),
+    /// What this says, asked only when it is needed.
+    Later(fn() -> Want),
     /// Any sequence but a `str`, as a `List`.
     List(fn() -> Want),
     /// A `tuple`, its items in turn.
@@ -324,6 +326,7 @@ priv fn load(object: u64, want: Want, depth: u64, mut found: Found) -> Val needs
             .Object(Object { handle: object })
         }
         .Maybe(some) => if Python.is_none(object) == 1 { .None } else { load(object, some(), depth, mut found)? }
+        .Later(this) => load(object, this(), depth, mut found)?
         .List(item) => load_items(object, SEQUENCE, [item], depth, mut found)?
         .Tuple(items) => load_items(object, TUPLE, items, depth, mut found)?
         .Set(item) => load_items(object, SET, [item], depth, mut found)?
@@ -381,14 +384,13 @@ priv fn wanted(wants: Vec<fn() -> Want>, index: u64) -> Want {
     want()
 }
 
-/// Copy an object in one of several ways. An exception only means that it is not this one.
+/// Copy an object in one of several ways. An ordinary exception only means that it is not this one.
 priv fn load_way(object: u64, want: Want, depth: u64, mut found: Found) -> Val needs { Python } fails { Raised } {
     let before = found.object
     try { load_part(checked(Python.none())?, object, want, depth, mut found)? } catch {
         Raised {} => {
             found.object = before
-            if found.too_deep { fail Raised {} }
-            let _ = Python.caught()
+            if found.too_deep || Python.forget() == 0 { fail Raised {} }
             .Other
         }
     }

@@ -92,13 +92,12 @@ priv fn tuple_of<A: IntoPy>(move args: A) -> u64 needs { Python } fails { Raised
 
 /// `import name`, such as `py.import_module("os.path")`, which is `os.path` itself.
 pub fn import_module(name: str) -> Object needs { Python } fails { Raised } {
-    let _ = made(Python.import_module(std.bytes.of_str(name)))?
-    made(Python.import_module(std.bytes.of_str("sys")))?.attribute("modules")?.at(name.clone())?
+    made(Python.import_module(std.bytes.of_str(name)))?
 }
 
 /// A built-in function or class, such as `len` or `ValueError`.
 pub fn builtin(name: str) -> Object needs { Python } fails { Raised } {
-    made(Python.import_module(std.bytes.of_str("builtins")))?.attribute(name)?
+    import_module("builtins")?.attribute(name)?
 }
 
 /// The value of a Python expression. It sees the built-in names, and those in `names`, which becomes a `dict`.

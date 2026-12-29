@@ -29,7 +29,7 @@ class Numbers:
 class Broken:
     """An object whose every use fails."""
 
-    def __init__(self, error: Exception) -> None:
+    def __init__(self, error: BaseException) -> None:
         self.error = error
 
     def __getattr__(self, name: str) -> object:
@@ -187,9 +187,9 @@ def test_an_enum_takes_the_first_variant_that_fits(objects: ModuleType) -> None:
 
 
 def test_an_enum_can_contain_itself(objects: ModuleType) -> None:
-    tree: object = 1
+    tree: object = (1, [1, 2])
     for _ in range(60):  # trying each variant at each level would take forever
-        tree = (tree, [tree, 2]) if isinstance(tree, int) else (tree, 2)
+        tree = (tree, 2)
     assert objects.echo_tree(tree) == tree
     value = object()
     kept = SimpleNamespace(tag="t", value=value)
@@ -197,6 +197,16 @@ def test_an_enum_can_contain_itself(objects: ModuleType) -> None:
     with pytest.raises(TypeError, match=r"^argument 'v': expected Tree, got tuple$"):
         objects.echo_tree((1, ("x", 2)))
     assert objects.echo_tagged_shape((value, "text")) == (value, "text")
+    assert objects.echo_expression(5) == 5
+    with pytest.raises(ValueError, match=r"^argument 'v': nested too deeply$"):
+        objects.echo_expression("x")
+
+
+def test_an_exception_that_ends_a_program_is_not_a_variant_that_does_not_fit(objects: ModuleType) -> None:
+    for error in (KeyboardInterrupt(), MemoryError()):
+        with pytest.raises(type(error)) as caught:
+            objects.echo_shape(Broken(error))
+        assert caught.value is error
 
 
 def test_an_optional_struct_or_enum_can_be_none(objects: ModuleType) -> None:
@@ -318,6 +328,7 @@ def test_a_caught_exception_keeps_its_traceback(objects: ModuleType) -> None:
 
 def test_a_function_can_take_all_other_arguments(objects: ModuleType) -> None:
     assert objects.gather(1) == "1 0"
+    assert objects.gather(1, 2, 3) == "1 0 2 3"
     assert objects.gather(1, 2, 3, extra=4, b=5, a=6) == "1 4 2 3 b=5 a=6"
     assert objects.gather(first=1, rest=2, named=3) == "1 0 rest=2 named=3"
     assert objects.only_named() == 0

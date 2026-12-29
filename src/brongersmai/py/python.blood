@@ -49,6 +49,8 @@ pub extern service Python {
     fn throw(exception: u64) = "bpy_throw"
     /// Take the exception of the last failure, or 0.
     fn caught() -> u64 = "bpy_caught"
+    /// Forget the exception of the last failure, and return 1, unless it should end the call.
+    fn forget() -> u32 = "bpy_forget"
     /// Release the GIL until `attach`.
     fn detach() = "bpy_detach"
     fn attach() = "bpy_attach"

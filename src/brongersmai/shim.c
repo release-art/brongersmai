@@ -426,6 +426,17 @@ uint64_t bpy_caught(void) {
     return own(error.value);
 }
 
+// Forget an exception that only says that something failed, unlike a KeyboardInterrupt or a MemoryError. Returns whether
+// it was one.
+uint32_t bpy_forget(void) {
+    PyObject *type = may_use_python() ? top->error.type : NULL;
+    if (!PyErr_GivenExceptionMatches(type, PyExc_Exception) || PyErr_GivenExceptionMatches(type, PyExc_MemoryError)) {
+        return false;
+    }
+    keep_error();  // of which there is none
+    return true;
+}
+
 // The objects that Blood keeps after a call, by number. It is never released, like any other global in C.
 static PyObject *kept;
 
@@ -559,7 +570,7 @@ static bool bind(Frame *frame, PyObject *const *arguments, size_t given, PyObjec
     for (Py_ssize_t k = 0; k < named; k++) {
         if (!bind_keyword(frame, PyTuple_GetItem(keywords, k), arguments[given + (size_t)k])) return false;
     }
-    for (size_t i = given; i < function->count; i++) {
+    for (size_t i = 0; i < function->count; i++) {
         if (frame->references[i].object) continue;
         if (!function->parameters[i].fallback) {
             PyErr_Format(PyExc_TypeError, "%s() missing required argument '%U'", name, function->parameters[i].name);

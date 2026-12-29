@@ -214,6 +214,7 @@ priv fn touch_everything() -> bool needs { py.Python } {
         + py.Python.set_attribute(1, std.bytes.of_str("name"), 1)
         + py.Python.set_at(1, 1, 1)
         + py.Python.next(1, mut item)
+        + py.Python.forget()
     py.Python.detach()
     py.Python.attach()
     for handle in handles { if handle != 0 { break true } } else { kind + done != 0 }

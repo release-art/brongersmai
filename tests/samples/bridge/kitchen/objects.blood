@@ -26,7 +26,7 @@ pub enum Shape {
     Label(str),
 }
 
-@derive(py.FromPy, py.IntoPy)
+@derive(py.FromPy, py.IntoPy, Copy)
 pub struct Wrapped<T> { value: T }
 
 /// An enum whose variants look alike and contain it.
@@ -36,6 +36,13 @@ pub enum Tree {
     Pair(Box<Tree>, Box<Tree>),
     Many(Vec<Tree>),
     Kept(Tagged),
+}
+
+/// An enum with a variant that is the enum itself.
+@derive(py.FromPy, py.IntoPy)
+pub enum Expression {
+    Number(i64),
+    Minus(Box<Expression>),
 }
 
 /// A struct that holds an object.
@@ -64,6 +71,7 @@ pub service Objects {
     fn echo_settings(move v: Settings) -> Settings
     fn echo_shape(move v: Shape) -> Shape
     fn echo_tree(move v: Tree) -> Tree
+    fn echo_expression(move v: Expression) -> Expression
     fn echo_wrapped(move v: Wrapped<Vec<i64>>) -> Wrapped<Vec<i64>>
     fn echo_maybe_point(v: Option<Point>) -> Option<Point>
     fn echo_maybe_shape(move v: Option<Shape>) -> Option<Shape>
@@ -126,6 +134,7 @@ pub layer Objects.Live: Objects needs { py.Python } {
     fn echo_settings(move v: Settings) -> Settings { v }
     fn echo_shape(move v: Shape) -> Shape { v }
     fn echo_tree(move v: Tree) -> Tree { v }
+    fn echo_expression(move v: Expression) -> Expression { v }
     fn echo_wrapped(move v: Wrapped<Vec<i64>>) -> Wrapped<Vec<i64>> { v }
     fn echo_maybe_point(v: Option<Point>) -> Option<Point> { v }
     fn echo_maybe_shape(move v: Option<Shape>) -> Option<Shape> { v }

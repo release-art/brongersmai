@@ -28,8 +28,8 @@ pub fn py.internal.is(p: Parts, index: u64, text: str) -> bool { p.values[index]
 /// No variant fits.
 pub fn py.internal.refuse<T>(p: Parts) -> T fails { Mismatch } { fail Mismatch.Type(p.name.clone()) }
 
-/// What `T` wants.
-pub fn py.internal.want<T: FromPy>() -> Want { T.want() }
+/// What `T` wants. `T` can be the type that asks.
+pub fn py.internal.want<T: FromPy>() -> Want { .Later({ => T.want() }) }
 
 /// What an enum `T` wants, which can be read in these ways.
 pub fn py.internal.any<T: FromPy>(ways: Vec<Want>) -> Want {

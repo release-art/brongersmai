@@ -138,8 +138,8 @@ layer Text.Live: Text { fn count(s: str, min_len: i64) -> i64 fails { TooLong } 
 - **A release drops an object and all made after it.** The table is a stack, so `py.frame` is one release at its end, and
   converting a container releases each item as soon as it is copied. Only what stays in Blood as a `py.Object` is held.
 - **Recipes.** `FromPy.want()` says how to copy an object into a `py.Val`: as an object, a list of something, these
-  attributes, or the first variant of an enum that fits. The bridge follows it, so `from_val` needs no Python. The parts are functions,
-  so a type can contain itself. Data nested over 200 deep is refused.
+  attributes, or the first variant of an enum that fits. The bridge follows it, so `from_val` needs no Python. The parts
+  are functions, so a type can contain itself. Data nested over 200 deep is refused.
 - **A kept object is a number,** not a linear value, so that it can be stored anywhere. Forgetting to release it leaks
   it; using it afterwards is an error.
 - **The GIL is an effect.** Code touching Python declares `needs { py.Python }`, the role of PyO3's
