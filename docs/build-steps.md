@@ -11,7 +11,7 @@ Update this table in each step's pull request. It is how a new session finds its
 |---|---|---|
 | 1. Naming checker | In review | [2](https://github.com/release-art/brongersmai/pull/2) |
 | 2. Formatter | In review | [3](https://github.com/release-art/brongersmai/pull/3) |
-| 3. Functions (Phase 1) | Not started | |
+| 3. Functions (Phase 1) | In review | |
 | 4. Python objects (Phase 2) | Not started | |
 | 5. Classes (Phase 3) | Not started | |
 | 6. Distribution (Phase 4) | Not started | |
