@@ -175,6 +175,8 @@ def measure(binary: Path, source: Path, command: Sequence[str]) -> Run:
                 f"settings set target.output-path {_quoted(output)}",
                 f"settings set target.error-path {_quoted(errors)}",
                 "settings set target.process.stop-on-exec false",  # some Pythons start another program first
+                # An address in a library that isn't there yet is never resolved on Linux.
+                f"target modules add {_quoted(binary.resolve())}",
                 *(
                     f"breakpoint set --one-shot true --auto-continue true --shlib {module} --address {at:#x}"
                     for at in places
