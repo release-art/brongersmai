@@ -118,6 +118,21 @@ def test_an_error_with_an_unknown_base_is_an_error_on_import(tmp_path: Path) -> 
         _import(library)
 
 
+@pytest.mark.usefixtures("blood")
+def test_a_python_built_for_two_processors_builds_for_ours(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CFLAGS", "-arch x86_64")
+    monkeypatch.setenv("LDFLAGS", "-arch x86_64")
+    library = _build(
+        tmp_path,
+        """\
+        @derive(py.Module)
+        pub service Small { fn one() -> i64 }
+        pub layer Small.Live: Small { fn one() -> i64 { 1 } }
+        """,
+    )
+    assert _import(library).one() == 1
+
+
 def test_an_extension_in_c_is_built_as_usual(tmp_path: Path) -> None:
     source = tmp_path / "plain.c"
     code = """\

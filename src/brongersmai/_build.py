@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from setuptools import Extension, errors
@@ -61,11 +61,18 @@ class build_ext(_build_ext):  # noqa: N801  setuptools' own name, which the user
             ext.extra_objects = [str(library)]
             ext.extra_link_args = [*ext.extra_link_args, *_HIDE_SYMBOLS]
             ext.depends = [*ext.depends, str(library)]
+            # Python from python.org builds for both of macOS's processors, and Blood for one.
+            self.compiler.compiler_so = _without_x86(self.compiler.compiler_so)
+            self.compiler.linker_so = _without_x86(self.compiler.linker_so)
         super().build_extension(ext)
 
     def get_ext_filename(self, fullname: str) -> str:
         """Name the file so that every Python can import it: 3.15 adds its platform, which older ones don't know."""
         return re.sub(r"\.abi3[^.]*\.", ".abi3.", super().get_ext_filename(fullname))
+
+
+def _without_x86(command: Sequence[str]) -> list[str]:
+    return re.sub(r"-arch\0x86_64\0", "", "\0".join([*command, ""])).split("\0")[:-1]
 
 
 def write_workspace(folder: Path, ext: BloodExtension) -> None:

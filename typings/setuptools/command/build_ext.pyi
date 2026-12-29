@@ -1,9 +1,14 @@
 from setuptools import Distribution, Extension
 
+class _Compiler:
+    compiler_so: list[str]
+    linker_so: list[str]
+
 class build_ext:  # noqa: N801  setuptools' own name
     build_lib: str
     build_temp: str
     debug: bool
+    compiler: _Compiler
     def __init__(self, dist: Distribution) -> None: ...
     def ensure_finalized(self) -> None: ...
     def run(self) -> None: ...
