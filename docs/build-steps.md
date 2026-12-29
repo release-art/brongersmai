@@ -9,7 +9,7 @@ Update this table in each step's pull request. It is how a new session finds its
 
 | Step | Status | Pull request |
 |---|---|---|
-| 1. Naming checker | In review | |
+| 1. Naming checker | In review | [2](https://github.com/release-art/brongersmai/pull/2) |
 | 2. Formatter | Not started | |
 | 3. Functions (Phase 1) | Not started | |
 | 4. Python objects (Phase 2) | Not started | |
