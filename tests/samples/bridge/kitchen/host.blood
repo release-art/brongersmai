@@ -1,0 +1,20 @@
+/// Files, the environment and threads, which a layer gets by asking for them.
+namespace kitchen
+
+/// Uses the machine.
+@derive(py.Module)
+pub service Host {
+    fn read(path: str) -> str fails { std.sys.IoError, std.Malformed }
+    @py.Detach
+    fn fork () -> i64
+}
+
+pub layer Host.Live: Host needs { std.sys.Fs, std.tasks.Tasks } {
+    fn read(path: str) -> str fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text(path)? }
+    fn fork () -> i64 {
+        scope {
+            let task = fork { std.tasks.Tasks.width().to_i64() }
+            std.tasks.Task.join_ok(move task)
+        }
+    }
+}

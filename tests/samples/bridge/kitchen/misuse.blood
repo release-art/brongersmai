@@ -1,0 +1,107 @@
+/// What Blood code must not do with Python, to test that it only gets an exception.
+namespace kitchen
+
+/// Wrong on purpose.
+@derive(py.Module)
+pub service Misuse {
+    @py.Detach
+    fn use_detached()
+    fn stay_detached() -> i64
+    fn use_too_late(handle: u64) fails { py.Raised }
+    fn use_undefined() fails { py.Raised }
+    fn fail_twice() fails { py.Raised }
+    fn recover() -> bool
+    fn hoard(count: u64) fails { py.Raised }
+    fn fail_silently() fails { py.Raised }
+    fn many(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        h: i64,
+        i: i64,
+        j: i64,
+        k: i64,
+        l: i64,
+        m: i64,
+        n: i64,
+        o: i64,
+        p: i64,
+        q: i64,
+    ) -> i64
+}
+
+pub layer Misuse.Live: Misuse needs { py.Python } {
+    fn use_detached() { let _ = touch_everything() }
+    fn stay_detached() -> i64 {
+        py.Python.detach()
+        py.Python.detach()
+        1
+    }
+    fn use_too_late(handle: u64) fails { py.Raised } {
+        let word: u64 = 0
+        if py.Python.load(handle, mut word) == 0 { fail py.Raised {} }
+    }
+    fn use_undefined() fails { py.Raised } {
+        let word: u64 = 0
+        let _ = py.Python.load(py.Python.none() + 1, mut word)
+        py.Python.refuse(1, 0, std.bytes.of_str("int"))
+        fail py.Raised {}
+    }
+    fn fail_twice() fails { py.Raised } {
+        let word: u64 = 0
+        let _ = py.Python.load(1, mut word)
+        let _ = py.Python.load(2, mut word)
+        fail py.Raised {}
+    }
+    fn recover() -> bool {
+        let word: u64 = 0
+        py.Python.load(1, mut word) == 0
+    }
+    fn hoard(count: u64) fails { py.Raised } {
+        for _ in 0..count { if py.Python.none() == 0 { fail py.Raised {} } }
+    }
+    fn fail_silently() fails { py.Raised } { fail py.Raised {} }
+    fn many(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        h: i64,
+        i: i64,
+        j: i64,
+        k: i64,
+        l: i64,
+        m: i64,
+        n: i64,
+        o: i64,
+        p: i64,
+        q: i64,
+    ) -> i64 { a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q }
+}
+
+/// Call every operation. Returns whether one of them got anywhere.
+priv fn touch_everything() -> bool needs { py.Python } {
+    let word: u64 = 0
+    let kind = py.Python.load(1, mut word)
+    let handles = [
+        py.Python.none(),
+        py.Python.bool(1),
+        py.Python.int(1),
+        py.Python.uint(1),
+        py.Python.float(1.0),
+        py.Python.str(std.bytes.of_str("text")),
+        py.Python.bytes(std.bytes.of_str("data")),
+    ]
+    py.Python.refuse(1, 0, std.bytes.of_str("int"))
+    py.Python.raise(0, std.bytes.of_str("message"))
+    py.Python.detach()
+    py.Python.attach()
+    for handle in handles { if handle != 0 { break true } } else { kind != 0 }
+}

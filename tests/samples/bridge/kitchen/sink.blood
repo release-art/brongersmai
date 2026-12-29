@@ -1,0 +1,132 @@
+/// One of everything the bridge does with functions, for the tests.
+namespace kitchen
+
+@derive(Show)
+@py.Module(base: "ValueError")
+/// A text is too long.
+    pub struct TooLong {
+    len: u64,
+    text: str,
+}
+
+@derive(Show)
+pub enum Odd {
+    Plain,
+    Pair(u64, str),
+    Named { why: str },
+}
+
+/// A type of the extension's own.
+@derive(Copy)
+pub struct Even { half: i64 }
+
+impl py.FromPy for Even {
+    fn from_val(move v: py.Val) -> Even fails { py.Mismatch } {
+        let n: i64 = py.FromPy.from_val(move v)?
+        if n % 2 != 0 { fail py.Mismatch.Value("$n is odd") }
+        Even { half: n / 2 }
+    }
+}
+
+impl py.IntoPy for Even {
+    fn into_val(move v: Even) -> py.Val { .Int(v.half * 2) }
+}
+
+/// Everything at once.
+@derive(py.Module)
+pub service Sink {
+    fn nothing()
+    fn echo_bool(v: bool) -> bool
+    fn echo_i8(v: i8) -> i8
+    fn echo_i16(v: i16) -> i16
+    fn echo_i32(v: i32) -> i32
+    fn echo_i64(v: i64) -> i64
+    fn echo_u8(v: u8) -> u8
+    fn echo_u16(v: u16) -> u16
+    fn echo_u32(v: u32) -> u32
+    fn echo_u64(v: u64) -> u64
+    fn echo_f32(v: f32) -> f32
+    fn echo_f64(v: f64) -> f64
+    fn echo_str(move v: str) -> str
+    fn echo_bytes(move v: std.bytes.Bytes) -> std.bytes.Bytes
+    fn echo_option(v: Option<i64>) -> Option<i64>
+    fn echo_even(v: Option<Even>) -> Option<Even>
+
+    /// Describe the arguments.
+    ///
+    /// The second paragraph.
+    fn describe(
+        @py.Module(positional_only: true) a: i64,
+        b: i64,
+        @py.Module(default: "'it\\'s, (c)'") c: str,
+        @py.Module(keyword_only: true) d: bool,
+        @py.Module(default: "None") e: Option<f64>,
+    ) -> str
+
+    fn check(text: str, limit: u64) -> u64 fails { TooLong }
+    fn complain(which: u64) -> u64 fails { TooLong, Odd, std.Malformed }
+    fn complain_now() fails { Odd }
+    fn trap(text: str) -> u64
+    @py.Detach
+    fn trap_detached(text: str) -> u64
+    @py.Detach
+    fn spin(rounds: u64) -> u64
+    @py.Detach
+    fn spin_or_fail(rounds: u64) -> u64 fails { TooLong }
+}
+
+pub layer Sink.Live: Sink {
+    fn nothing() {}
+    fn echo_bool(v: bool) -> bool { v }
+    fn echo_i8(v: i8) -> i8 { v }
+    fn echo_i16(v: i16) -> i16 { v }
+    fn echo_i32(v: i32) -> i32 { v }
+    fn echo_i64(v: i64) -> i64 { v }
+    fn echo_u8(v: u8) -> u8 { v }
+    fn echo_u16(v: u16) -> u16 { v }
+    fn echo_u32(v: u32) -> u32 { v }
+    fn echo_u64(v: u64) -> u64 { v }
+    fn echo_f32(v: f32) -> f32 { v }
+    fn echo_f64(v: f64) -> f64 { v }
+    fn echo_str(move v: str) -> str { v }
+    fn echo_bytes(move v: std.bytes.Bytes) -> std.bytes.Bytes { v }
+    fn echo_option(v: Option<i64>) -> Option<i64> { v }
+    fn echo_even(v: Option<Even>) -> Option<Even> { v }
+    fn describe(a: i64, b: i64, c: str, d: bool, e: Option<f64>) -> str {
+        let last = match e { .Some(x) => "$x", .None => "none" }
+        "$a $b $c $d $last"
+    }
+    fn check(text: str, limit: u64) -> u64 fails { TooLong } {
+        if text.len() > limit { fail TooLong { len: text.len(), text: text.clone() } }
+        text.len()
+    }
+    fn complain(which: u64) -> u64 fails { TooLong, Odd, std.Malformed } {
+        match which {
+            0 => fail TooLong { len: 1, text: "x" }
+            1 => fail Odd.Plain
+            2 => fail Odd.Pair(2, "two")
+            3 => fail Odd.Named { why: "because" }
+            _ => fail std.Malformed { at: which }
+        }
+    }
+    fn complain_now() fails { Odd } { fail Odd.Plain }
+    fn trap(text: str) -> u64 { crash(text) }
+    fn trap_detached(text: str) -> u64 { crash(text) }
+    fn spin(rounds: u64) -> u64 { count(rounds) }
+    fn spin_or_fail(rounds: u64) -> u64 fails { TooLong } {
+        if rounds == 0 { fail TooLong { len: 0, text: "" } }
+        count(rounds)
+    }
+}
+
+/// Own some memory, then read outside it.
+priv fn crash(text: str) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    bytes[bytes.len() + 1].to_u64()
+}
+
+priv fn count(rounds: u64) -> u64 {
+    let total: u64 = 0
+    for i in 0..rounds { total = std.u64.black_box(total + i % 3) }
+    total
+}

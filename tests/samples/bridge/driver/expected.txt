@@ -1,0 +1,11 @@
+nothing: 2 items
+no arguments: 2 items
+arguments: 2 items
+errors: 2 items
+detached: 2 items
+not a service: refused: : `@derive(py.Module)` needs a `service`
+changed argument: refused: p: a Python function can't change its argument: remove `mut`
+both kinds: refused: p: a parameter can't be both `positional_only` and `keyword_only`
+missing default: refused: q: it needs a `default`, as a parameter before it has one
+not an error: refused: NotAnError: an error must be a `struct` or an `enum`
+same name twice: refused: Fault: two errors would make Python classes of the same name
