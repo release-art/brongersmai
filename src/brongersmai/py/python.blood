@@ -1,0 +1,31 @@
+/// Python as seen from Blood: numbers that stand for objects held by `shim.c`.
+namespace py
+
+/// Leave to use Python: a function that needs it runs with the GIL held.
+///
+/// Its operations are for the code that `@derive(py.Module)` writes. An object is a handle that is valid until the
+/// call from Python returns, and never 0: 0 is a failure, whose exception Python sees when the call returns 0 too.
+pub extern service Python {
+    /// What an object is: a number from `py.internal.load`, with a number's bits or a text's length in `word`.
+    fn load(object: u64, mut word: u64) -> u32 = "bpy_load"
+    /// Copy the text that `load` has just measured.
+    fn copy (object: u64, mut out: [u8]) = "bpy_copy"
+    fn none() -> u64 = "bpy_none"
+    fn bool(value: u32) -> u64 = "bpy_bool"
+    fn int(value: i64) -> u64 = "bpy_int"
+    fn uint(value: u64) -> u64 = "bpy_uint"
+    fn float(value: f64) -> u64 = "bpy_float"
+    fn str(text: [u8]) -> u64 = "bpy_str"
+    fn bytes(data: [u8]) -> u64 = "bpy_bytes"
+    /// Refuse an argument for its type (0), its range (1) or its value (2).
+    fn refuse(argument: u64, why: u32, text: [u8]) = "bpy_refuse"
+    /// Fail with the operation's error number `index`.
+    fn raise(index: u64, text: [u8]) = "bpy_raise"
+    /// Release the GIL until `attach`.
+    fn detach() = "bpy_detach"
+    fn attach() = "bpy_attach"
+}
+
+/// A Python exception on its way to the caller.
+@derive(Copy)
+pub struct Raised {}

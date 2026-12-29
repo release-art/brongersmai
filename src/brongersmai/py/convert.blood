@@ -1,0 +1,277 @@
+/// Conversions between Blood and Python values.
+///
+/// The traits are pure, as Blood requires, so they work on a plain [[Val]]. Only `load` and `store` use Python.
+namespace py
+
+/// A Python value, copied.
+pub enum Val {
+    None,
+    Bool(bool),
+    /// An `int` that fits in an `i64`.
+    Int(i64),
+    /// A larger `int` that fits in a `u64`.
+    Uint(u64),
+    /// Any other `int`, rounded.
+    Huge(f64),
+    Float(f64),
+    Str(str),
+    Bytes(std.bytes.Bytes),
+    /// An object of any other type.
+    Other,
+}
+
+/// Why a [[Val]] can't become a Blood value.
+pub enum Mismatch {
+    /// It has the wrong type: a `TypeError`, naming the type wanted.
+    Type(str),
+    /// It doesn't fit in the Blood type named: an `OverflowError`.
+    Range(str),
+    /// Anything else, with a message for the `ValueError`.
+    Value(str),
+}
+
+/// A type that a Python argument can become.
+pub trait FromPy {
+    fn from_val(move v: Val) -> Self fails { Mismatch }
+}
+
+/// A type that can be returned to Python.
+pub trait IntoPy {
+    fn into_val(move v: Self) -> Val
+}
+
+priv fn signed(v: Val, low: i64, high: i64, name: str) -> i64 fails { Mismatch } {
+    match v {
+        .Bool(b) => if b { 1 } else { 0 }
+        .Int(n) if n >= low && n <= high => n
+        .Int(_) | .Uint(_) | .Huge(_) => fail Mismatch.Range(name.clone())
+        _ => fail Mismatch.Type("int")
+    }
+}
+
+priv fn unsigned(v: Val, high: u64, name: str) -> u64 fails { Mismatch } {
+    let n: u64 = match v {
+        .Bool(b) => if b { 1 } else { 0 }
+        .Int(n) if n >= 0 => n.to_u64()
+        .Uint(n) => n
+        .Int(_) | .Huge(_) => fail Mismatch.Range(name.clone())
+        _ => fail Mismatch.Type("int")
+    }
+    if n > high { fail Mismatch.Range(name.clone()) }
+    n
+}
+
+impl FromPy for i8 {
+    fn from_val(move v: Val) -> i8 fails { Mismatch } { signed(v, -128, 127, "i8")?.to_i8() }
+}
+
+impl FromPy for i16 {
+    fn from_val(move v: Val) -> i16 fails { Mismatch } { signed(v, -32768, 32767, "i16")?.to_i16() }
+}
+
+impl FromPy for i32 {
+    fn from_val(move v: Val) -> i32 fails { Mismatch } { signed(v, -2147483648, 2147483647, "i32")?.to_i32() }
+}
+
+impl FromPy for i64 {
+    fn from_val(move v: Val) -> i64 fails { Mismatch } { signed(v, std.i64.MIN, std.i64.MAX, "i64")? }
+}
+
+impl FromPy for u8 {
+    fn from_val(move v: Val) -> u8 fails { Mismatch } { unsigned(v, 255, "u8")?.to_u8() }
+}
+
+impl FromPy for u16 {
+    fn from_val(move v: Val) -> u16 fails { Mismatch } { unsigned(v, 65535, "u16")?.to_u16() }
+}
+
+impl FromPy for u32 {
+    fn from_val(move v: Val) -> u32 fails { Mismatch } { unsigned(v, 4294967295, "u32")?.to_u32() }
+}
+
+impl FromPy for u64 {
+    fn from_val(move v: Val) -> u64 fails { Mismatch } { unsigned(v, std.u64.MAX, "u64")? }
+}
+
+impl FromPy for f64 {
+    fn from_val(move v: Val) -> f64 fails { Mismatch } {
+        match v {
+            .Float(x) => x
+            .Bool(b) => if b { 1.0 } else { 0.0 }
+            .Int(n) => n.to_f64()
+            .Uint(n) => n.to_f64()
+            .Huge(x) if x.is_finite() => x
+            .Huge(_) => fail Mismatch.Range("f64")
+            _ => fail Mismatch.Type("float")
+        }
+    }
+}
+
+impl FromPy for f32 {
+    fn from_val(move v: Val) -> f32 fails { Mismatch } {
+        let wide: f64 = FromPy.from_val(move v)?
+        wide.to_f32()
+    }
+}
+
+impl FromPy for bool {
+    fn from_val(move v: Val) -> bool fails { Mismatch } {
+        match v { .Bool(b) => b, _ => fail Mismatch.Type("bool") }
+    }
+}
+
+impl FromPy for str {
+    fn from_val(move v: Val) -> str fails { Mismatch } {
+        match move v { .Str(s) => s, _ => fail Mismatch.Type("str") }
+    }
+}
+
+impl FromPy for std.bytes.Bytes {
+    fn from_val(move v: Val) -> std.bytes.Bytes fails { Mismatch } {
+        match move v { .Bytes(b) => b, _ => fail Mismatch.Type("bytes") }
+    }
+}
+
+impl<T: FromPy> FromPy for Option<T> {
+    fn from_val(move v: Val) -> Option<T> fails { Mismatch } {
+        if v is .None { return .None }
+        try {
+            .Some(T.from_val(move v)?)
+        } catch {
+            Mismatch.Type(name) => fail Mismatch.Type("$name or None")
+            Mismatch.Range(name) => fail Mismatch.Range(name)
+            Mismatch.Value(text) => fail Mismatch.Value(text)
+        }
+    }
+}
+
+impl IntoPy for () {
+    fn into_val(move v: ()) -> Val { .None }
+}
+
+impl IntoPy for bool {
+    fn into_val(move v: bool) -> Val { .Bool(v) }
+}
+
+impl IntoPy for i8 {
+    fn into_val(move v: i8) -> Val { .Int(v.to_i64()) }
+}
+
+impl IntoPy for i16 {
+    fn into_val(move v: i16) -> Val { .Int(v.to_i64()) }
+}
+
+impl IntoPy for i32 {
+    fn into_val(move v: i32) -> Val { .Int(v.to_i64()) }
+}
+
+impl IntoPy for i64 {
+    fn into_val(move v: i64) -> Val { .Int(v) }
+}
+
+impl IntoPy for u8 {
+    fn into_val(move v: u8) -> Val { .Uint(v.to_u64()) }
+}
+
+impl IntoPy for u16 {
+    fn into_val(move v: u16) -> Val { .Uint(v.to_u64()) }
+}
+
+impl IntoPy for u32 {
+    fn into_val(move v: u32) -> Val { .Uint(v.to_u64()) }
+}
+
+impl IntoPy for u64 {
+    fn into_val(move v: u64) -> Val { .Uint(v) }
+}
+
+impl IntoPy for f32 {
+    fn into_val(move v: f32) -> Val { .Float(v.to_f64()) }
+}
+
+impl IntoPy for f64 {
+    fn into_val(move v: f64) -> Val { .Float(v) }
+}
+
+impl IntoPy for str {
+    fn into_val(move v: str) -> Val { .Str(v) }
+}
+
+impl IntoPy for std.bytes.Bytes {
+    fn into_val(move v: std.bytes.Bytes) -> Val { .Bytes(v) }
+}
+
+impl<T: IntoPy> IntoPy for Option<T> {
+    fn into_val(move v: Option<T>) -> Val {
+        match move v { .Some(x) => T.into_val(move x), .None => .None }
+    }
+}
+
+priv fn copy (object: u64, size: u64) -> std.bytes.Bytes needs { Python } {
+    let out: Vec<u8> = Vec.filled(size, 0)
+    Python.copy(object, mut out)
+    std.bytes.Bytes.from_vec(move out)
+}
+
+/// Copy a Python object into Blood.
+priv fn load(object: u64) -> Val needs { Python } fails { Raised } {
+    let word: u64 = 0
+    match Python.load(object, mut word) {
+        0 => fail Raised {}
+        1 => .None
+        2 => .Bool(word == 1)
+        3 => .Int(word.cast_signed())
+        4 => .Uint(word)
+        5 => .Huge(std.f64.from_bits(word))
+        6 => .Float(std.f64.from_bits(word))
+        7 => .Str(copy(object, word).to_str() ?? "")
+        8 => .Bytes(copy(object, word))
+        _ => .Other
+    }
+}
+
+/// Make a Python object. The handle is 0 on failure.
+priv fn store(v: Val) -> u64 needs { Python } {
+    match v {
+        .None | .Other => Python.none()
+        .Bool(b) => Python.bool(if b { 1 } else { 0 })
+        .Int(n) => Python.int(n)
+        .Uint(n) => Python.uint(n)
+        .Huge(x) | .Float(x) => Python.float(x)
+        .Str(s) => Python.str(std.bytes.of_str(s))
+        .Bytes(b) => Python.bytes(b.view_of())
+    }
+}
+
+/// Convert an argument.
+pub fn py.internal.arg<T: FromPy>(object: u64) -> T needs { Python } fails { Raised } {
+    try {
+        T.from_val(load(object)?)?
+    } catch {
+        Raised {} => fail Raised {}
+        Mismatch.Type(name) => refuse(object, 0, name)?
+        Mismatch.Range(name) => refuse(object, 1, "out of range for $name")?
+        Mismatch.Value(text) => refuse(object, 2, text)?
+    }
+}
+
+priv fn refuse<T>(object: u64, why: u32, text: str) -> T needs { Python } fails { Raised } {
+    Python.refuse(object, why, std.bytes.of_str(text))
+    fail Raised {}
+}
+
+/// Convert a result.
+pub fn py.internal.ret<T: IntoPy>(move v: T) -> u64 needs { Python } { store(T.into_val(move v)) }
+
+/// Fail with the operation's error number `index`.
+pub fn py.internal.raise<E: Show>(index: u64, error: E) -> u64 needs { Python } {
+    Python.raise(index, std.bytes.of_str("$error"))
+    0
+}
+
+/// The spec of a whole extension, for `shim.c`, from the name and the spec of each module.
+pub fn py.internal.spec(modules: Vec<(str, str)>) -> u64 needs { Python } {
+    let out = ""
+    for (name, spec) in modules { out.push("module\0$name\0$spec") }
+    Python.bytes(std.bytes.of_str(out))
+}

@@ -1,0 +1,7 @@
+/// The bridge between Blood and Python.
+Package {
+    name: "py"
+    src: "."
+    caps: []
+    ffi: Ffi { symbols: ["bpy_*"] }
+}
