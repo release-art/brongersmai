@@ -77,20 +77,9 @@ These work on any Blood project, and need nothing else from here:
 - [blood-style](tools/blood-style/README.md) formats Blood code, and checks names against Blood's style guide.
 - [blood-cov](tools/blood-cov/README.md) measures line coverage.
 
-## Development
+## Contributing
 
-You need [pdm](https://pdm-project.org), and clang, LLVM's tools and lldb: part of Xcode, or `apt install clang llvm lldb`.
-[AGENTS.md](AGENTS.md) has the rules for code, for people too.
-
-```bash
-pdm install
-bin/get-blood.sh    # the pinned Blood compiler and source, into .blood/ (about 200 MiB to download)
-pdm run lint        # ruff, pyright strict, blood lint, blood-style
-pdm run test        # pytest in parallel; 100% line and branch coverage
-pdm run autoformat  # fix formatting, of Blood code too
-```
-
-[Releasing](docs/releasing.md) is a matter of pushing a tag.
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to set up, test and send a change. Report vulnerabilities [in private](SECURITY.md).
 
 ## Licence
 

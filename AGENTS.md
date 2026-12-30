@@ -9,7 +9,7 @@ Python bindings for the Blood language, aiming at feature parity with PyO3. [PLA
 
 `tools/` holds tools for Blood that any project can use, under MIT so that Blood can absorb them; the rest is Apache-2.0.
 
-The project is to be open source: nothing private (other repositories, local paths, client names) goes into code, docs or commit messages.
+The project is open source: nothing private (other repositories, local paths, client names) goes into code, docs or commit messages.
 
 ## Working rules
 
