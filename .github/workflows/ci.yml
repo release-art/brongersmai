@@ -42,12 +42,13 @@ jobs:
           pdm use -f python
           pdm install --check -G dev
 
-      - name: Cache the Blood compiler
+      - name: Cache the Blood compiler and source
         uses: actions/cache@v4
         with:
           path: |
             .blood/dist
             .blood/version
+            .blood/source
           key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bin/get-blood.sh') }}
 
       - name: Install Blood and lldb

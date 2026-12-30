@@ -10,3 +10,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `tools/blood-cov`: line coverage for Blood code.
+- `tools/blood-style`: naming checks for Blood code.

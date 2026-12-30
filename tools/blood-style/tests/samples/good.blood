@@ -1,0 +1,45 @@
+/// Every rule, kept.
+namespace shop.cart
+
+pub const MAX_LINES: u64 = 100
+
+pub enum Version {
+    V1_1
+    Paid { at: u64 }
+    Pair(u64, u64)
+}
+
+pub struct Line {
+    pub sku: str
+    pub qty_2: u64 = 1
+    priv _pin: ()
+}
+
+pub trait Priced { fn price(x: Self) -> u64 }
+
+impl Priced for Line { fn price(x: Self) -> u64 { x.qty_2 } }
+
+pub service Prices {
+    fn find(sku: str) -> u64
+}
+
+pub layer Prices.Fixed: Prices {
+    let price: u64 = 3
+    fn find(sku: str) -> u64 { price }
+}
+
+pub bundle Quiet = { Prices.Fixed }
+
+type Percent = u64 where self <= 100
+
+pub fn Line.total(line: Line) -> u64 { line.qty_2 * 3 }
+
+/// A lookup, not a getter: it takes a key.
+pub fn Line.get_view(line: Line, key: str) -> u64 { line.qty_2 }
+
+/// A noun that is the namespace.
+pub fn cart() -> u64 { 0 }
+
+pub fn cartridge() -> u64 { 0 }
+
+test "a line costs three times its quantity" { assert true }

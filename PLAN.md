@@ -177,16 +177,17 @@ inside Python, on macOS; CI runs its tests on Linux.
   reports it as missed. But a derive is an ordinary function: a small program can call it with a `Schema` made by
   hand, and the tool measures that. Tried on the prototype's derive with an empty `Schema`.
 
-**`tools/blood-style`: formatter and naming checks,** in the spirit of ruff. Written in Blood.
+**[`tools/blood-style`](tools/blood-style/README.md): formatter and naming checks,** in the spirit of ruff. Written in
+Blood. The naming checks are built, the formatter is not.
 - *Format:* one layout and no options. Lines up to 120, 4 spaces, one item per line with a trailing comma once
   a list splits, and nothing aligned to its neighbours, so a change touches only its own lines.
 - *Names:* only rules in Blood's own [style guide](https://github.com/anomalyco/blood/blob/dev/docs/style.md):
   casing of types, functions, fields and constants, file and test names, no `get_` prefix, no repeated
-  namespace. Rules `blood lint` already has stay there.
+  namespace. Rules `blood lint` already has stay there, such as types that repeat their namespace.
 - *Safety:* it refuses to write a file unless the tokens and comments are the same before and after
   (trailing commas aside), and formatting twice changes nothing.
-- It uses the compiler's own parser. In 500 of Blood's source files, that parser's tokens plus whitespace and
-  comments accounted for every byte.
+- It uses the compiler's own parser. In all 6,553 of Blood's source files at v0.0.26, that parser's tokens plus
+  whitespace and comments accounted for every byte.
 - The parser is refused as a dependency outside Blood's repository, so the tool builds inside a checkout of
   Blood pinned to our version. Only our developers and CI need that, not users of the bridge.
 
@@ -232,7 +233,7 @@ Sizes are rough guesses. [docs/build-steps.md](docs/build-steps.md) says how eac
 
 **0. Spike. Done.** Results above.
 
-**Tools (coverage done; about 400 lines for naming, 2,000 for the formatter).** Before Phase 1, so the first
+**Tools (coverage and naming done; about 2,000 lines for the formatter).** Before Phase 1, so the first
 Blood code is written under the gates.
 *Done when* CI runs all three on a sample package, and the formatter passes its safety check on Blood's own
 source.

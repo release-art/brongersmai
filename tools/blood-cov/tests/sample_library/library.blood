@@ -1,12 +1,12 @@
 namespace sample
 
 @export("sample_twice")
-pub fn sample_twice(n: u64) -> u64 {
+pub fn twice(n: u64) -> u64 {
     n * 2
 }
 
 @export("sample_length")
-pub fn sample_length(text: [u8]) -> u64 {
+pub fn length(text: [u8]) -> u64 {
     describe(text.len()).len()
 }
 

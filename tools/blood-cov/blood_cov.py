@@ -84,8 +84,8 @@ def function_lines(source: str) -> list[range]:
 
     The compiler drops a function that nothing calls, so the binary alone doesn't show that it was missed.
     """
-    # ponytail: a scanner, not a parser; quotes nested in a string's `${...}` around a lone bracket fool it. Use the
-    # compiler's own parser once tools/blood-style builds against it.
+    # ponytail: a scanner, not a parser; quotes nested in a string's `${...}` around a lone bracket fool it. The
+    # compiler's own parser builds only inside a checkout of Blood, and this tool must work without one.
     text = _COMMENT_OR_TEXT.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), source)
     found: list[range] = []
     for function in _FUNCTION.finditer(text):
