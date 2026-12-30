@@ -13,6 +13,7 @@ What each PyO3 feature is called here, and what is missing. The [user guide](gui
 | `PyErr`, `PyValueError::new_err("..")` | `py.Raised`, `fail py.error("ValueError", "..")` |
 | `PanicException` | `BloodTrap` |
 | `py.detach(\|\| ..)` | `@py.Detach`, on the whole function |
+| `async fn` | `@py.Async` on a function that may wait; it runs on a thread |
 | `#[derive(FromPyObject, IntoPyObject)]` | `@derive(py.FromPy, py.IntoPy)` |
 | `Bound<'py, PyAny>` | `py.Object`, until the call returns |
 | `Py<PyAny>` | `py.Kept`, from `keep`, until `release` |
@@ -30,7 +31,7 @@ What each PyO3 feature is called here, and what is missing. The [user guide](gui
 - **No lifetimes and no counting.** A `py.Object` belongs to the call. One used too late is a `ReferenceError` at run time, not
   a compile error.
 - **Reads can't overlap.** PyO3 lets several `&self` calls share an instance. Here a second use of any kind raises
-  `already borrowed`.
+  `already borrowed`. Only `@py.Async` methods that read can overlap, as each gets a copy.
 - **Your types are copied** when they are a parameter. Take a `py.Of<T>` where you would take a `&T`.
 - **A panic leaks** the memory of its call. Rust unwinds and frees it; Blood can't.
 - **Calls are slower,** by about 25 to 160 ns. See the [measurements](../PLAN.md#speed).
@@ -43,6 +44,6 @@ What each PyO3 feature is called here, and what is missing. The [user guide](gui
 | Python embedded in a program | Not built yet | |
 | Free-threaded Python | Not built yet | |
 | Logging bridge | Not built yet | Call Python's `logging` through `py.import_module` |
-| `async fn` | Blood has no async functions | `asyncio.to_thread` with a `@py.Detach` function |
+| Awaiting Python coroutines (`pyo3-async-runtimes`) | Blood has no async functions | An [input stream](guide.md#async) |
 | Windows, macOS on Intel | Blood can't build a static library for them | |
 | `chrono`, `serde`, `rust-numpy` and the like | They are for Rust crates | |

@@ -1,7 +1,7 @@
 # User guide
 
-How to write a Python extension in Blood, from one function to classes and wheels. The Blood code here is one package called
-`shop`, which our tests build and run. Its `setup.py` says what becomes what in Python:
+How to write a Python extension in Blood, from one function to classes, async and wheels. The Blood code here is one package
+called `shop`, which our tests build and run. Its `setup.py` says what becomes what in Python:
 
 ```python
 from setuptools import setup
@@ -14,7 +14,7 @@ setup(
             "shop",  # the module's name in Python
             package="shop",  # the folder with the Blood package
             service="shop.Prices",
-            submodules={"shapes": "shop.Shapes", "orders": "shop.Orders"},
+            submodules={"shapes": "shop.Shapes", "orders": "shop.Orders", "suppliers": "shop.Suppliers"},
             classes={"shop.Basket": "shop.BasketMethods"},
         )
     ],
@@ -93,8 +93,9 @@ with_tax(price, rate=0.2)
 memory that the call had allocated is never freed, so treat a `BloodTrap` as a bug, and use `fails` for errors you expect.
 Like `KeyboardInterrupt`, it isn't an `Exception`: `except Exception` lets it through.
 
-**Threads.** `@py.Detach` on a function releases the GIL while it runs. The compiler then refuses code in it that uses Python.
-It also refuses that in a forked task.
+**Threads.** `@py.Detach` on a function releases the GIL while it runs, so other Python threads go on. It can't use Python
+meanwhile: that is a `RuntimeError`, and the compiler refuses it in a layer without [`py.Python`](#python-objects) and in any
+forked task.
 
 **Files, clocks and the network.** A layer that says `needs { std.sys.Fs }` gets them, as in any Blood program.
 
@@ -268,6 +269,75 @@ or enum that is only a part of a class has one, implement `py.Holds` to list the
 **Errors** of methods take their base from `@py.Methods(base: "ValueError")`. If the module's functions raise the same error, give
 it the same `base` in `@py.Module(..)`, or the import fails.
 
+## Async
+
+`@py.Async` makes a function that Python awaits. It stays ordinary Blood code that may wait: it runs on another thread, with the
+GIL released as by `@py.Detach`.
+
+```blood
+/// What suppliers charge.
+@derive(py.Module)
+pub service Suppliers {
+    /// Ask a supplier for the price of something.
+    @py.Async
+    fn ask(item: str) -> f64 fails { std.tasks.Cancelled }
+    /// A supplier's price list.
+    @py.Async
+    fn prices(count: u64, out: std.sync.Sink<f64>)
+    @py.Async
+    fn total(prices: std.sync.Receiver<f64>) -> f64
+}
+
+pub layer Suppliers.Live: Suppliers needs { std.tasks.Tasks } {
+    fn ask(item: str) -> f64 fails { std.tasks.Cancelled } {
+        std.tasks.sleep(std.time.millis(10))? // suppliers are slow
+        1.5
+    }
+    fn prices(count: u64, out: std.sync.Sink<f64>) {
+        for i in 0..count { if out.send(0.5 + i.to_f64()) is .Err(_) { return } }
+    }
+    fn total(prices: std.sync.Receiver<f64>) -> f64 {
+        let sum: f64 = 0.0
+        while true { sum = sum + (prices.recv() ?? break) }
+        sum
+    }
+}
+```
+
+```pycon
+>>> import asyncio
+>>> async def main():
+...     async with asyncio.timeout(5):
+...         print(await asyncio.gather(shop.suppliers.ask("tea"), shop.suppliers.ask("milk")))
+...     print([price async for price in shop.suppliers.prices(3)])
+...     print(await shop.suppliers.total(shop.suppliers.prices(3)))
+>>> asyncio.run(main())
+[1.5, 1.5]
+[0.5, 1.5, 2.5]
+4.5
+```
+
+**Generators.** With a parameter of type `std.sync.Sink<T>`, which Python doesn't see, the function is an asynchronous generator
+of what it sends there. When Python wants no more, `send` fails: return then.
+
+**Input streams.** A parameter of type `std.sync.Receiver<T>` takes any asynchronous iterable, such as an upload. `recv` fails at
+the end of the stream. About 64 values wait on either side, so a slow reader slows the writer down.
+
+**Cancelling.** If Python cancels the call, or its time is up, whatever the function waits for fails with `Cancelled` or the like.
+Python waits until the function returns. A loop that never waits must check `std.tasks.scope_cancelled()` itself.
+
+**Broken streams.** If an input stream raises an exception, the call is cancelled, and Python gets that exception whatever the
+function returns. `recv` fails then too, so check `std.tasks.scope_cancelled()` after the last value before you save anything.
+
+**Threads.** Calls share the threads of `asyncio.to_thread`, of which there are few. `async_threads=64` in `BloodExtension` gives
+the extension that many of its own. A call with a stream always has its own.
+
+**Methods** can be `@py.Async` too, also `__anext__`, `__aenter__` and `__aexit__`. With `this` a method gets a copy of the value,
+so calls overlap. With `mut this` the instance is on loan until the call ends.
+
+**Limits.** It works with asyncio only. `inspect.iscoroutinefunction` says no to these functions: wrap one in an `async def` for a
+framework that asks. A crash is raised up to 0.1 s late.
+
 ## Type stubs
 
 Every build writes type stubs with your names, defaults and docs, so editors and type checkers know the extension. They are in the
@@ -290,5 +360,6 @@ Arguments are typed by what they accept, and results by what they are: `Vec<i64>
 - Classes go in the main module, not in submodules. One type can't be both a class and a `py.FromPy` or `py.IntoPy`.
 - A result can hold about 65,000 new instances. With `py.Of` there is no such limit.
 - The GIL is released for a whole function, not for a part of one.
+- Blood code can't await a Python coroutine. Give the function an input stream instead.
 
 [From PyO3](from-pyo3.md#not-here) lists what isn't there at all.

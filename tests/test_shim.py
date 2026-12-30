@@ -23,6 +23,7 @@ TESTS = (
     "tests/test_objects.py",
     "tests/test_classes.py",
     "tests/test_guide.py",
+    "tests/test_async.py",
     "-o",
     "addopts=",
     "--import-mode=importlib",

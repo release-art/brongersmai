@@ -76,6 +76,18 @@ def test_pyright_accepts_code_that_uses_the_stubs(extensions: Path, tmp_path: Pa
         objects.echo_shape((1, 2.0))
         objects.echo_tree((1, [2, (3, 4)]))
         objects.gather(1, 2, 3, extra=4, more=5)
+
+
+        async def main() -> None:
+            assert_type(await kitchen.waiting.nap(1, who="me"), str)
+            assert_type([number async for number in kitchen.waiting.numbers(1)], list[int])
+            assert_type(await kitchen.waiting.total(kitchen.waiting.numbers(1)), tuple[int, bool])
+            assert_type([number async for number in counted], list[int])
+            async with counted as same:
+                assert_type(same, kitchen.Tally)
+
+
+        counted = kitchen.Tally(1)
         """
     assert _check(extensions, tmp_path, code) == []
 
@@ -90,6 +102,7 @@ def test_pyright_finds_mistakes_with_the_stubs(extensions: Path, tmp_path: Path)
         kitchen.echo_i64("a")
         kitchen.objects.echo_settings({"name": 1, "sizes": []})
         kitchen.objects.echo_shape(1.5)
+        kitchen.waiting.total([1])
         """
     assert _check(extensions, tmp_path, code) == textwrap.dedent(code).splitlines()[1:]
 

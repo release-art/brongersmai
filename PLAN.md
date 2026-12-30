@@ -3,7 +3,7 @@
 How brongersmai works, what was decided, and why. The aim is feature parity with PyO3 and maturin.
 [docs/from-pyo3.md](docs/from-pyo3.md) tracks that feature by feature.
 
-Functions, Python objects, classes, type stubs and wheels are built. They are tested with Blood 0.0.26 on macOS arm64 and
+Functions, Python objects, classes, async, type stubs and wheels are built. They are tested with Blood 0.0.26 on macOS arm64 and
 Linux x86-64, and the wheels on Linux arm64 too.
 
 ## How it works
@@ -27,13 +27,17 @@ Python  ->  shim.c (stable ABI, compiled by setuptools)
   converting a container releases each item as soon as it is copied.
 - **Conversions never touch Python.** `FromPy.want()` says how to copy an object: as a list of something, these attributes, or the
   first variant that fits. The bridge follows that and hands over a plain `py.Val`. Data nested over 200 deep is refused.
-- **The GIL is an effect.** Code that uses Python declares `needs { py.Python }`, the role of PyO3's `Python<'py>` token. A
-  function without it can run with the GIL released, and the compiler checks that.
+- **The GIL is an effect.** Code that uses Python declares `needs { py.Python }`, the role of PyO3's `Python<'py>` token. The
+  compiler checks that a layer without it never uses Python. In one that has it, using Python with the GIL released is an
+  exception.
 - **Classes are ordinary Python types,** made as a `class` statement would, on a small C base. So Python itself turns `__add__`
   into an operator, and a class can derive from a built-in one.
 - **An instance holds a number,** the place of its value in a table for its class. A method takes the value out while it runs, so
   using it twice at once raises "already borrowed". The Python objects in the value are also listed in the C object, where
   the garbage collector sees them.
+- **An asynchronous call is a blocking one on a thread.** [_async.py](src/brongersmai/_async.py), embedded in the extension, makes
+  the coroutine and runs the function in an executor. The glue runs it in a `scope` that Python can cancel. Streams are
+  `std.sync` channels, which the shim opens and always closes, so neither side can wait for ever.
 - **Building is setuptools.** Our `build_ext` copies the bridge's Blood code into a workspace, builds a static library, and lets
   setuptools compile the shim and link. That gives link flags, stable-ABI tags, wheels and cibuildwheel for free.
 - **Type stubs come from the types.** Each conversion has a `hint`. The build runs a small Blood program that prints them, and
@@ -53,7 +57,10 @@ Each odd part of the design has a cause in Blood 0.0.26. Check these when Blood 
 | Downloaded packages can't use `std.Unsafe` | The Blood code ships in the Python package and is copied into the workspace |
 | `std.hot` keeps at most 65,536 handles | One table per class, not a handle per instance. New instances in one result are still limited |
 | Trait methods must be pure | Conversions go through `py.Val`, and containers pay for one more copy |
-| Closures inherit the caller's permissions | The GIL is released per function, where the compiler does check it, not per block |
+| Closures inherit the caller's permissions | The GIL is released per function, not per block, which the compiler couldn't check |
+| No async functions | Async calls run on threads |
+| A derive can't write a `scope` | The generated glue has one, around the whole dispatch |
+| Nothing outside `std` can run under a `CancelSource` ([6205](https://github.com/anomalyco/blood/issues/6205)) | Each async call has a second task that waits for Python to cancel. It looks every 0.1 s whether the call crashed |
 | A service can't contain another | Submodules and classes are listed in `setup.py` |
 
 ## Decisions
@@ -67,6 +74,12 @@ Each odd part of the design has a cause in Blood 0.0.26. Check these when Blood 
 - **Every error type is its own exception class,** with a built-in base that the author chooses. `BloodTrap` derives from
   `BaseException`, like PyO3's `PanicException`.
 - **A kept object is a number,** not a linear value, so that it can be stored anywhere. Forgetting to release it leaks it.
+- **Python waits for a cancelled call to stop.** Otherwise the Blood code would go on unseen, with an instance on loan.
+- **A broken input stream cancels the call,** and Python gets the stream's exception whatever the function returns. A half upload
+  must not look complete.
+- **Async calls share asyncio's threads,** unless `async_threads` gives the extension its own. A call with a stream always gets
+  its own: it waits for Python, which may need a shared thread to go on.
+- **An async method that only reads gets a copy,** so that calls overlap.
 - **The example is the template.** Copying `examples/word-count` replaces a generator, and CI builds its wheels.
 - **Apache-2.0, and MIT for `tools/`.** Blood is MIT, and could then absorb the tools. Its runtime is linked into every extension,
   so the build adds its licence, its third-party notices and ours.
@@ -88,6 +101,8 @@ Speed is measured, not gated. Best of 40 on macOS arm64 with Python 3.11, agains
 Entering Blood costs about 15 ns, for the guard that catches crashes. Taking an instance's value out of its table and putting it
 back costs a method about 35 ns more.
 
+Awaiting an empty `@py.Async` function takes about 58 µs, against 32 µs for `asyncio.to_thread` with a Python function.
+
 ## Quality gates
 
 The rules are in [AGENTS.md](AGENTS.md). How each language meets them:
@@ -108,7 +123,8 @@ Agreed coverage exceptions:
 
 ## What is left
 
-Build each when something needs it: buffers and NumPy, free-threaded Python, embedding, `async`, and a layer for logging.
+Build each when something needs it: buffers and NumPy, free-threaded Python, embedding, awaiting Python
+coroutines, and a layer for logging.
 Buffers need `std.Unsafe` in the bridge, and free threading needs a lock per class.
 
 ## Risks

@@ -18,6 +18,9 @@ ROOT = Path(__file__).parent.parent
 GUIDE = "Wrapping", "Base", "Sub", "SubSub", "Prefilled", "Abstract", "Described", "Answer", "Returning"
 SAMPLES = Path("tests/samples/bridge")
 WARNINGS = ("-Wall", "-Wextra", "-Werror")
+# So that `coverage` finds what an extension runs of `_async.py`.
+ASYNC_FILE = '-DBRONGERSMAI_ASYNC_FILE="src/brongersmai/_async.py"'
+ASYNC_THREADS = 4
 
 Build = Callable[..., Path]
 
@@ -103,7 +106,12 @@ def build_samples(blood: Path, tmp_path_factory: pytest.TempPathFactory) -> Buil
                 "kitchen_sink",
                 str(SAMPLES / "kitchen"),
                 "kitchen.Sink",
-                submodules={"misuse": "kitchen.Misuse", "host": "kitchen.Host", "objects": "kitchen.Objects"},
+                submodules={
+                    "misuse": "kitchen.Misuse",
+                    "host": "kitchen.Host",
+                    "objects": "kitchen.Objects",
+                    "waiting": "kitchen.Waiting",
+                },
                 classes={
                     "kitchen.Counter": "kitchen.CounterMethods",
                     "kitchen.Number": "kitchen.NumberMethods",
@@ -121,7 +129,9 @@ def build_samples(blood: Path, tmp_path_factory: pytest.TempPathFactory) -> Buil
                     "kitchen.Figure": "kitchen.FigureMethods",
                     **{f"kitchen.{name}": f"kitchen.{name}Methods" for name in GUIDE},
                     "kitchen.Shaped": None,
+                    "kitchen.Tally": "kitchen.TallyMethods",
                 },
+                async_threads=ASYNC_THREADS,
             ),
             BloodExtension("nested.twin", str(SAMPLES / "kitchen"), "kitchen.Sink"),
             BloodExtension(
@@ -129,7 +139,7 @@ def build_samples(blood: Path, tmp_path_factory: pytest.TempPathFactory) -> Buil
             ),
         ]
         for extension in extensions:
-            extension.extra_compile_args = [*WARNINGS, *flags]
+            extension.extra_compile_args = [*WARNINGS, ASYNC_FILE, *flags]
             extension.extra_link_args = list(flags)
         with (shared / f"{name}.lock").open("w") as lock, pytest.MonkeyPatch.context() as patch:
             fcntl.flock(lock, fcntl.LOCK_EX)

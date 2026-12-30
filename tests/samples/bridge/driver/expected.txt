@@ -1,9 +1,16 @@
-nothing: 3 items
-no arguments: 3 items
-arguments: 3 items
-errors: 3 items
-detached: 3 items
-all others: 3 items
+nothing: 4 items
+no arguments: 4 items
+arguments: 4 items
+errors: 4 items
+detached: 4 items
+all others: 4 items
+asynchronous: 4 items
+streams: 4 items
+generator with a result: refused: a: its values go to its `Sink`, so it can't return one
+two generators: refused: a: it can have only one `Sink` and one `Receiver`
+changed stream: refused: p0: a `Sink` or a `Receiver` is only lent: remove `move` or `mut`
+default of a stream: refused: p0: a `Receiver` can't be `args` or `kwargs`, or have a `default`
+stream of a synchronous function: refused: a: only a `py.Async` function can have a `Sink` or a `Receiver`
 not a service: refused: : `@derive(py.Module)` needs a `service`
 changed argument: refused: p: a Python function can't change its argument: remove `mut`
 both kinds: refused: p: a parameter can't be both `positional_only` and `keyword_only`
@@ -21,17 +28,19 @@ enum from Python: 3 functions
 enum into Python: 2 functions
 neither from Python: refused: : `@derive(py.FromPy)` needs a `struct` or an `enum`
 neither into Python: refused: : `@derive(py.IntoPy)` needs a `struct` or an `enum`
-methods: static: 3 items
-methods: of the class: 3 items
-methods: reading: 3 items
-methods: changing: 3 items
-methods: constructor: 3 items
-methods: constructor with the class: 3 items
-methods: constructor of two values: 3 items
-methods: operators: 3 items
-methods: iterators: 3 items
-methods: properties: 3 items
-methods: another name: 3 items
+methods: static: 4 items
+methods: of the class: 4 items
+methods: reading: 4 items
+methods: changing: 4 items
+methods: asynchronous: 4 items
+methods: asynchronous property: refused: x: only a function or an ordinary method can be `py.Async`
+methods: constructor: 4 items
+methods: constructor with the class: 4 items
+methods: constructor of two values: 4 items
+methods: operators: 4 items
+methods: iterators: 4 items
+methods: properties: 4 items
+methods: another name: 4 items
 methods: property without this: refused: x: the first parameter must be `this`
 methods: constant of something: refused: x: a `py.Constant` can't have parameters
 methods: setter without its name: refused: x: its name must start with `set_`, or say `@py.Methods(name: ..)`
