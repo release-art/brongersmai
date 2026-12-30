@@ -1,7 +1,7 @@
 [project]
 name = "brongersmai"
 dynamic = ["version"]
-description = "Python bindings for the Blood language"
+description = "Write Python extension modules in Blood: functions, classes, type stubs and wheels"
 authors = [
     {name = "Release.art Ltd"},
 ]
@@ -10,9 +10,9 @@ requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 readme = "README.md"
-keywords = ["blood", "bindings", "ffi", "extension-module"]
+keywords = ["blood", "bindings", "ffi", "extension-module", "abi3", "setuptools", "type-stubs"]
 classifiers = [
-    "Development Status :: 1 - Planning",
+    "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Developers",
     "Operating System :: MacOS :: MacOS X",
     "Operating System :: POSIX :: Linux",

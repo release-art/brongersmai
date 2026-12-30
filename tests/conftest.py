@@ -58,6 +58,23 @@ def build(
         command.run()
 
 
+def write_package(folder: Path, name: str, code: str) -> Path:
+    """Write a Blood package with this code, which can use the bridge. Returns its folder."""
+    package = folder / name
+    package.mkdir(parents=True)
+    settings = f"""\
+        Package {{
+            name: "{name}"
+            src: "."
+            caps: []
+            deps: [Dep {{ name: "py", allow_ffi: true }}]
+        }}
+        """
+    (package / "package.blood").write_text(textwrap.dedent(settings))
+    (package / f"{name}.blood").write_text(code)
+    return package
+
+
 def build_small(
     folder: Path,
     code: str,
@@ -66,18 +83,7 @@ def build_small(
     classes: Mapping[str, str | None] | None = None,
 ) -> Path:
     """Build an extension called `small` from the service `small.Small`. Returns its file."""
-    package = folder / "code/small"
-    package.mkdir(parents=True)
-    settings = """\
-        Package {
-            name: "small"
-            src: "."
-            caps: []
-            deps: [Dep { name: "py", allow_ffi: true }]
-        }
-        """
-    (package / "package.blood").write_text(textwrap.dedent(settings))
-    (package / "small.blood").write_text("namespace small\n\n" + textwrap.dedent(code))
+    package = write_package(folder / "code", "small", "namespace small\n\n" + textwrap.dedent(code))
     build(folder, [BloodExtension("small", str(package), "small.Small", submodules=submodules, classes=classes)])
     return extension_file(folder, "small")
 

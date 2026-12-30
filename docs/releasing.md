@@ -6,7 +6,7 @@ Before the first release:
 
 - Make the repository public, and post what is in [upstream-issues.md](upstream-issues.md).
 - Register `brongersmai` on PyPI, with this repository as a trusted publisher.
-- Change "isn't on PyPI yet" and the next line on `--no-build-isolation` in the README.
+- Change what the README and the example's README say about PyPI and `--no-build-isolation`.
 
 For each release:
 

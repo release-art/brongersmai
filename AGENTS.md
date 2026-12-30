@@ -4,8 +4,8 @@ Guidance for AI agents working in this repository.
 
 ## Project
 
-Python bindings for the Blood language, aiming at feature parity with PyO3. [PLAN.md](PLAN.md) holds the design, the decisions and the phases: read it before proposing anything, and update it in the same change when a decision changes.
-[docs/build-steps.md](docs/build-steps.md) holds the order of work, its progress, and when to stop and ask.
+Python bindings for the Blood language, aiming at feature parity with PyO3. [PLAN.md](PLAN.md) holds the design, the decisions and what is left to build: read it before proposing anything, and update it in the same change when a decision changes.
+[docs/guide.md](docs/guide.md) is for users, and a test runs its code. [docs/from-pyo3.md](docs/from-pyo3.md) tracks parity.
 
 `tools/` holds tools for Blood that any project can use, under MIT so that Blood can absorb them; the rest is Apache-2.0.
 
@@ -16,6 +16,22 @@ The project is to be open source: nothing private (other repositories, local pat
 - **Docs.** File and folder names are kebab case (README.md, PLAN.md and the like excepted). Keep them short: say what was decided and why, and link to the code rather than describe it.
 - **Claims.** When the maintainer states or disputes a fact, check it against sources before recording it as settled.
 - **House style.** Plain, direct British English in short, complete sentences. Lead with the result.
+- **Pull requests.** Work on a branch, and run both gates in full on Python 3.11 and 3.15 before opening one. CI must be green on Linux; a failure only seen there gets a cause, not a retry. Never merge, rebase or force-push.
+- **Blood's developers hear nothing** until the bindings are open source. Put each bug or request in [docs/upstream-issues.md](docs/upstream-issues.md), ready to post, with a minimal reproduction. Search their issues first, open and closed, and leave out anything already reported.
+- **CI stays on Linux.** macOS jobs cost more and run only when the maintainer starts them. Check macOS locally.
+
+### When to stop and ask
+
+When working unattended, choose between workable options yourself: take the simpler one and note it in the pull request. Stop only for:
+
+- A coverage exception, or any gate that would have to be loosened. Bring the effort to reach 100% and the trade-offs.
+- A PyO3 feature that would be lost, or work less like PyO3 than [docs/from-pyo3.md](docs/from-pyo3.md) says.
+- A change to a decision in PLAN.md, including moving to another Blood version.
+- Anything public, paid or hard to undo: publishing a package, posting an issue, tagging a release, changing repository settings, merging, or deleting work you didn't make.
+- Something unexpected that puts the plan in doubt: a compiler bug with no way round, a crash you can't explain, or someone else's changes in your way.
+- The same failure after three different, reasoned attempts.
+
+First finish and push whatever doesn't depend on the answer. Then ask one question: what happened, the options, what each costs, and which you recommend.
 
 ## Coding
 
