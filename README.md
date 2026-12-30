@@ -90,8 +90,7 @@ pdm run test        # pytest in parallel; 100% line and branch coverage
 pdm run autoformat  # fix formatting, of Blood code too
 ```
 
-To release, date the version in the [changelog](CHANGELOG.md), and push a tag such as `v0.1.0` on `main`.
-[release.yml](.github/workflows/release.yml) tests it and publishes to PyPI.
+[Releasing](docs/releasing.md) is a matter of pushing a tag.
 
 ## Licence
 
