@@ -33,6 +33,7 @@ class _Parameter:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _Function:
     kind: str
+    awaited: bool  # an asynchronous generator isn't
     name: str
     doc: str
     parameters: Sequence[_Parameter]
@@ -119,14 +120,18 @@ def _until_empty(words: Iterator[str]) -> Iterator[str]:
 
 
 def _read_function(kind: str, spec: Iterator[str], hints: Iterator[str]) -> _Function:
+    awaited = kind.startswith("async ")
+    kind = kind.removeprefix("async ").removeprefix("stream ")
     next(spec)  # its number
     name, text = next(spec), next(spec)
     doc = text.partition("\n--\n\n")[2] if "\n--\n\n" in text else text  # a field has no signature
     parameters = [
-        _Parameter(name=word) if word in ("*", "/") else _Parameter(name=word, default=next(spec), hint=next(hints))
+        _Parameter(name=word)
+        if word in ("*", "/")
+        else _Parameter(name=word.removeprefix("<"), default=next(spec), hint=next(hints))
         for word in _until_empty(spec)
     ]
-    return _Function(kind=kind, name=name, doc=doc, parameters=parameters, result=next(hints))
+    return _Function(kind=kind, awaited=awaited, name=name, doc=doc, parameters=parameters, result=next(hints))
 
 
 def _read_types(words: Iterator[str]) -> Iterator[_Type]:
@@ -248,7 +253,8 @@ class _Writer:
             # Nobody passes these by keyword, so a `/` after only them says nothing.
             parameters = parameters[2:] if parameters[1:2] == [_Parameter(name="/")] else parameters[1:]
         words = ", ".join([*first, *(self._parameter(parameter, one.name, scope, first) for parameter in parameters)])
-        return _block(f"{decorator}def {one.name}({words}) -> {result}:", one.doc)
+        definition = "async def" if one.awaited else "def"
+        return _block(f"{decorator}{definition} {one.name}({words}) -> {result}:", one.doc)
 
     def _parameter(self, one: _Parameter, function: str, scope: _Scope, taken: Sequence[str]) -> str:
         if not one.hint:

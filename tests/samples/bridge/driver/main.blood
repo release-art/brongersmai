@@ -8,9 +8,13 @@ priv const FAULT: u64 = 7
 priv const ODD: u64 = 8
 priv const OTHER_FAULT: u64 = 9
 priv const NOT_AN_ERROR: u64 = 10
-/// The types that the operations need: text, and a list of it.
+priv const ASYNC: u64 = 15
+/// The types that the operations need: text, a list of it, the ends of a pipe of it, and nothing.
 priv const TEXT: std.meta.Ty = std.meta.Ty { id: 0 }
 priv const TEXTS: std.meta.Ty = std.meta.Ty { id: 1 }
+priv const OUT: std.meta.Ty = std.meta.Ty { id: 2 }
+priv const IN: std.meta.Ty = std.meta.Ty { id: 3 }
+priv const NO_VALUE: std.meta.Ty = std.meta.Ty { id: 4 }
 
 priv fn named(path: str, shape: std.meta.DefShape) -> std.meta.DefInfo {
     let name = path[(path.find(".") ?? 0) + 1..].clone()
@@ -58,10 +62,27 @@ priv fn schema(shape: std.meta.DefShape) -> std.meta.Schema {
             named("py.internal.argument_hint", .Other),
             named("py.internal.result_hint", .Other),
             named("py.internal.all_hints", .Other),
+            named("py.Async", .Other),
+            named("std.sync.Sink", .Other),
+            named("std.sync.Receiver", .Other),
+            named("std.sync.Sink.release", .Other),
+            named("std.sync.Receiver.release", .Other),
+            named("py.internal.sink", .Other),
+            named("py.internal.receiver", .Other),
+            named("py.internal.pipe_in", .Other),
+            named("py.internal.pipe_out", .Other),
+            named("py.internal.generator_hint", .Other),
+            named("py.internal.iterable_hint", .Other),
         ],
-        types: [.Str, .Named { def: std.meta.Def { id: 0 }, args: [TEXT] }],
+        types: [
+            .Str,
+            .Named { def: std.meta.Def { id: 0 }, args: [TEXT] },
+            .Named { def: std.meta.Def { id: 16 }, args: [TEXT] },
+            .Named { def: std.meta.Def { id: 17 }, args: [TEXT] },
+            .Unit,
+        ],
         implemented: [],
-        uses: [std.meta.Def { id } for id in 1..15],
+        uses: [std.meta.Def { id } for id in 1..26],
     }
 }
 
@@ -128,6 +149,19 @@ priv fn operation(name: str, params: Vec<std.meta.ParamSig>, fails: Vec<u64>, at
     }
 }
 
+/// An asynchronous operation with parameters of these types.
+priv fn awaited(types: Vec<std.meta.Ty>, returns: std.meta.Ty) -> std.meta.OpSig {
+    let params: Vec<std.meta.ParamSig> = []
+    for ty in types {
+        let p = parameter(std.meta.numbered("p", params.len()), [])
+        p.ty = ty
+        params.push(p)
+    }
+    let op = operation("a", params, [], [ASYNC])
+    op.sig.return_type = returns
+    op
+}
+
 /// Derive a service with these operations, and print the plan's outcome.
 priv fn derive(what: str, ops: Vec<std.meta.OpSig>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     show(what, py.derive_module(schema(.Service { ops: ops.clone(), mounts: [], attrs: [], doc: "A service." })))?
@@ -185,6 +219,20 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     rest.ty = TEXTS
     let others = parameter("r", [set("kwargs")])
     derive("all others", [operation("a", [rest.clone(), parameter("q", []), others.clone()], [], [])])?
+
+    derive("asynchronous", [awaited([TEXT], TEXT), awaited([], NO_VALUE)])?
+    derive("streams", [awaited([TEXT, IN, OUT, TEXT], NO_VALUE), awaited([IN], TEXT), awaited([OUT], NO_VALUE)])?
+    derive("generator with a result", [awaited([OUT], TEXT)])?
+    derive("two generators", [awaited([OUT, OUT], NO_VALUE)])?
+    let kept = awaited([IN], TEXT)
+    kept.sig.params[0].convention = .Inout
+    derive("changed stream", [kept])?
+    let optional = awaited([IN], TEXT)
+    optional.sig.params[0].attrs = [default("None")]
+    derive("default of a stream", [optional])?
+    let synchronous = awaited([IN], TEXT)
+    synchronous.attrs = []
+    derive("stream of a synchronous function", [synchronous])?
 
     show("not a service", py.derive_module(schema(.Other)))?
     let changed = parameter("p", [])

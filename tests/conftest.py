@@ -18,6 +18,9 @@ ROOT = Path(__file__).parent.parent
 GUIDE = "Wrapping", "Base", "Sub", "SubSub", "Prefilled", "Abstract", "Described", "Answer", "Returning"
 SAMPLES = Path("tests/samples/bridge")
 WARNINGS = ("-Wall", "-Wextra", "-Werror")
+# So that `coverage` finds what an extension runs of `_async.py`.
+ASYNC_FILE = '-DBRONGERSMAI_ASYNC_FILE="src/brongersmai/_async.py"'
+ASYNC_THREADS = 4
 
 Build = Callable[..., Path]
 
@@ -58,6 +61,23 @@ def build(
         command.run()
 
 
+def write_package(folder: Path, name: str, code: str) -> Path:
+    """Write a Blood package with this code, which can use the bridge. Returns its folder."""
+    package = folder / name
+    package.mkdir(parents=True)
+    settings = f"""\
+        Package {{
+            name: "{name}"
+            src: "."
+            caps: []
+            deps: [Dep {{ name: "py", allow_ffi: true }}]
+        }}
+        """
+    (package / "package.blood").write_text(textwrap.dedent(settings))
+    (package / f"{name}.blood").write_text(code)
+    return package
+
+
 def build_small(
     folder: Path,
     code: str,
@@ -66,18 +86,7 @@ def build_small(
     classes: Mapping[str, str | None] | None = None,
 ) -> Path:
     """Build an extension called `small` from the service `small.Small`. Returns its file."""
-    package = folder / "code/small"
-    package.mkdir(parents=True)
-    settings = """\
-        Package {
-            name: "small"
-            src: "."
-            caps: []
-            deps: [Dep { name: "py", allow_ffi: true }]
-        }
-        """
-    (package / "package.blood").write_text(textwrap.dedent(settings))
-    (package / "small.blood").write_text("namespace small\n\n" + textwrap.dedent(code))
+    package = write_package(folder / "code", "small", "namespace small\n\n" + textwrap.dedent(code))
     build(folder, [BloodExtension("small", str(package), "small.Small", submodules=submodules, classes=classes)])
     return extension_file(folder, "small")
 
@@ -97,7 +106,12 @@ def build_samples(blood: Path, tmp_path_factory: pytest.TempPathFactory) -> Buil
                 "kitchen_sink",
                 str(SAMPLES / "kitchen"),
                 "kitchen.Sink",
-                submodules={"misuse": "kitchen.Misuse", "host": "kitchen.Host", "objects": "kitchen.Objects"},
+                submodules={
+                    "misuse": "kitchen.Misuse",
+                    "host": "kitchen.Host",
+                    "objects": "kitchen.Objects",
+                    "waiting": "kitchen.Waiting",
+                },
                 classes={
                     "kitchen.Counter": "kitchen.CounterMethods",
                     "kitchen.Number": "kitchen.NumberMethods",
@@ -115,7 +129,9 @@ def build_samples(blood: Path, tmp_path_factory: pytest.TempPathFactory) -> Buil
                     "kitchen.Figure": "kitchen.FigureMethods",
                     **{f"kitchen.{name}": f"kitchen.{name}Methods" for name in GUIDE},
                     "kitchen.Shaped": None,
+                    "kitchen.Tally": "kitchen.TallyMethods",
                 },
+                async_threads=ASYNC_THREADS,
             ),
             BloodExtension("nested.twin", str(SAMPLES / "kitchen"), "kitchen.Sink"),
             BloodExtension(
@@ -123,7 +139,7 @@ def build_samples(blood: Path, tmp_path_factory: pytest.TempPathFactory) -> Buil
             ),
         ]
         for extension in extensions:
-            extension.extra_compile_args = [*WARNINGS, *flags]
+            extension.extra_compile_args = [*WARNINGS, ASYNC_FILE, *flags]
             extension.extra_link_args = list(flags)
         with (shared / f"{name}.lock").open("w") as lock, pytest.MonkeyPatch.context() as patch:
             fcntl.flock(lock, fcntl.LOCK_EX)

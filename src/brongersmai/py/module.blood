@@ -21,12 +21,12 @@ pub struct Module.Attrs {
 
 /// Expose a `service` as a Python module, with a function for each operation.
 ///
-/// Writes `{T}.Py.dispatch`, which runs one operation, `{T}.Py.spec`, which tells `shim.c` what to build, and
-/// `{T}.Py.hints`, the types of that.
+/// Writes `{T}.Py.dispatch`, which runs one operation, `{T}.Py.pipes`, which runs one on the pipe of an asynchronous call,
+/// `{T}.Py.spec`, which tells `shim.c` what to build, and `{T}.Py.hints`, the types of that.
 @deriver(
     derive_module,
     attrs: Module.Attrs,
-    outputs: ["fn {T}.Py.dispatch", "fn {T}.Py.spec", "fn {T}.Py.hints"],
+    outputs: ["fn {T}.Py.dispatch", "fn {T}.Py.pipes", "fn {T}.Py.spec", "fn {T}.Py.hints"],
     uses: [
         Python,
         py.internal.arg,
@@ -37,6 +37,15 @@ pub struct Module.Attrs {
         py.internal.argument_hint,
         py.internal.result_hint,
         py.internal.all_hints,
+        Async,
+        std.sync.Sink.release,
+        std.sync.Receiver.release,
+        py.internal.sink,
+        py.internal.receiver,
+        py.internal.pipe_in,
+        py.internal.pipe_out,
+        py.internal.generator_hint,
+        py.internal.iterable_hint,
     ],
 )
 pub trait Module {}
@@ -53,7 +62,7 @@ pub trait Module {}
 @deriver(
     derive_methods,
     attrs: Module.Attrs,
-    outputs: ["fn {T}.Py.dispatch", "fn {T}.Py.spec", "fn {T}.Py.hints"],
+    outputs: ["fn {T}.Py.dispatch", "fn {T}.Py.pipes", "fn {T}.Py.spec", "fn {T}.Py.hints"],
     uses: [
         Python,
         Raised,
@@ -61,6 +70,15 @@ pub trait Module {}
         py.internal.argument_hint,
         py.internal.result_hint,
         py.internal.all_hints,
+        Async,
+        std.sync.Sink.release,
+        std.sync.Receiver.release,
+        py.internal.sink,
+        py.internal.receiver,
+        py.internal.pipe_in,
+        py.internal.pipe_out,
+        py.internal.generator_hint,
+        py.internal.iterable_hint,
         Place,
         py.internal.arg,
         py.internal.ret,
@@ -118,7 +136,8 @@ priv struct Signature {
     spec: str,
 }
 
-priv fn signature(kind: str, params: Vec<std.meta.ParamSig>) -> Signature fails { std.meta.Refused } {
+priv fn signature(s: std.meta.Schema, kind: str, params: Vec<std.meta.ParamSig>) -> Signature
+    fails { std.meta.Refused } {
     // The instance or the class can't be passed by keyword.
     let bound: u64 = if kind == "def" || kind == "new" || kind == "constant" { 0 } else { 1 }
     let positional = bound
@@ -138,6 +157,10 @@ priv fn signature(kind: str, params: Vec<std.meta.ParamSig>) -> Signature fails 
         }
         let default = std.meta.attr_str(p.attrs, "default", "")?
         let args = std.meta.attr_bool(p.attrs, "args")?
+        let streams = std.meta.instance_item(s, p.ty, RECEIVER) is .Some(_)
+        if streams && (args || std.meta.attr_bool(p.attrs, "kwargs")? || !default.is_empty()) {
+            fail refusal(p.name, "a `Receiver` can't be `args` or `kwargs`, or have a `default`")
+        }
         if args || std.meta.attr_bool(p.attrs, "kwargs")? {
             if i < positional || !default.is_empty() {
                 fail refusal(p.name, "`args` and `kwargs` can't be `positional_only` or have a `default`")
@@ -163,7 +186,7 @@ priv fn signature(kind: str, params: Vec<std.meta.ParamSig>) -> Signature fails 
             optional = true
             words.push("$name=$default")
         }
-        put(mut spec, [name, default])
+        put(mut spec, [if streams { "<$name" } else { name }, default])
         if i + 1 == positional {
             words.push("/")
             put(mut spec, ["/"])
@@ -257,6 +280,44 @@ priv fn marked(s: std.meta.Schema, op: std.meta.OpSig, path: str) -> bool {
     for a in op.attrs { if std.meta.def_info(s, a.by).path == path { break true } } else { false }
 }
 
+priv const SINK: str = "std.sync.Sink"
+priv const RECEIVER: str = "std.sync.Receiver"
+
+/// How Python runs an operation, as its kind in the spec starts: `async`, `stream` for an asynchronous generator, or
+/// nothing.
+priv fn mode_of(s: std.meta.Schema, op: std.meta.OpSig, kind: str) -> str fails { std.meta.Refused } {
+    let sinks: u64 = 0
+    let receivers: u64 = 0
+    for p in op.sig.params {
+        let sink = std.meta.instance_item(s, p.ty, SINK) is .Some(_)
+        let receiver = std.meta.instance_item(s, p.ty, RECEIVER) is .Some(_)
+        if sink { sinks += 1 }
+        if receiver { receivers += 1 }
+        if (sink || receiver) && !(p.convention is .Read) {
+            fail refusal(p.name, "a `Sink` or a `Receiver` is only lent: remove `move` or `mut`")
+        }
+    }
+    let name = op.sig.name
+    if !marked(s, op, "py.Async") {
+        if sinks + receivers > 0 { fail refusal(name, "only a `py.Async` function can have a `Sink` or a `Receiver`") }
+        return ""
+    }
+    if kind != "def" && kind != "method" && kind != "classmethod" {
+        fail refusal(name, "only a function or an ordinary method can be `py.Async`")
+    }
+    if sinks > 1 || receivers > 1 { fail refusal(name, "it can have only one `Sink` and one `Receiver`") }
+    if sinks == 0 { return "async " }
+    if !(std.meta.ty_node(s, op.sig.return_type) is .Unit) {
+        fail refusal(name, "its values go to its `Sink`, so it can't return one")
+    }
+    "stream "
+}
+
+/// The parameters that Python sees: all but a `Sink`.
+priv fn shown_params(s: std.meta.Schema, op: std.meta.OpSig) -> Vec<std.meta.ParamSig> {
+    [p.clone() for p in op.sig.params if std.meta.instance_item(s, p.ty, SINK) is .None]
+}
+
 /// The operators that Python also tries the other way round, as `__radd__`, and in place, as `__iadd__`.
 priv const ARITHMETIC: str = " add sub mul matmul truediv floordiv mod divmod pow lshift rshift and or xor "
 
@@ -316,16 +377,29 @@ priv fn operation(
     let first = std.meta.param(mut b, 1)
     let steps: Vec<std.meta.Step> = []
     let arguments: Vec<std.meta.CallArg> = []
-    let takes = takes_value(s, op, kind)?
+    let asynchronous = marked(s, op, "py.Async")
+    // An asynchronous method gets a copy of a value that it doesn't change, so that Python can use the instance meanwhile.
+    let takes = takes_value(s, op, kind)? && (!asynchronous || op.sig.params[0].convention is .Inout)
     if takes { steps.push(find_value(mut b, s, op.sig.params[0].ty)?) }
     let count = given(op, kind)
+    let hidden: u64 = 0
+    let streams: Vec<Stream> = []
     for i in 0..op.sig.params.len() {
         let p = op.sig.params[i]
         let name = std.meta.numbered("py_a_", i)
         arguments.push(std.meta.CallArg { convention: p.convention, value: std.meta.local(mut b, name) })
         if i == 0 && takes { continue }
+        if std.meta.instance_item(s, p.ty, SINK) is .Some(item) {
+            hidden += 1
+            streams.push(Stream { name, ty: p.ty, item, out: true })
+            continue
+        }
+        if std.meta.instance_item(s, p.ty, RECEIVER) is .Some(item) {
+            streams.push(Stream { name, ty: p.ty, item, out: false })
+            continue
+        }
         // The class that a constructor gets comes after the new instance.
-        let place = if count == op.sig.params.len() { i } else if i == 0 { count + 1 } else { i - 1 }
+        let place = if count == op.sig.params.len() { i - hidden } else if i == 0 { count + 1 } else { i - 1 }
         let index = std.meta.u64_lit(mut b, place)
         let value: std.meta.Expr = quote { $arg::<$(p.ty)>($first + $index)? }
         steps.push(.Let { name, ty: p.ty, value })
@@ -336,13 +410,14 @@ priv fn operation(
     } else {
         quote { $target.$op_name(..$arguments)? }
     }
-    if marked(s, op, "py.Detach") {
+    if asynchronous || marked(s, op, "py.Detach") {
         let python = std.meta.declared_use(s, "py.Python")?
         let detach: std.meta.Expr = quote { $python.detach() }
         let attach: std.meta.Expr = quote { $python.attach() }
         let deferred = std.meta.push_expr(mut b, .Defer { action: attach, body: called })
         called = std.meta.block_tail(mut b, [detach], deferred)
     }
+    for stream in streams { called = with_stream(mut b, s, stream, called)? }
     let result = result_of(mut b, s, op, kind, called)?
     if takes {
         let this = op.sig.params[0]
@@ -350,14 +425,41 @@ priv fn operation(
         steps.push(taken)
         result = then_put_back(mut b, s, this.ty, this.convention is .Inout, result)?
     }
+    let converts = !steps.is_empty()
     let body = std.meta.seq(mut b, steps, result)
     let arms = catch_arms(mut b, s, op.sig.fails, mut errors)?
     let is_raised = for f in op.sig.fails { if f.id == raised.id { break true } } else { false }
-    if is_raised || kind == "new" || !op.sig.params.is_empty() {
+    if is_raised || converts || kind == "new" {
         arms.push(raised_arm(mut b, raised))
     }
     if arms.is_empty() { return body }
     std.meta.push_expr(mut b, .Try { body, arms, pass_on: false })
+}
+
+/// A parameter that is an end of a pipe with items of this type, out of Blood or into it.
+priv struct Stream {
+    name: str,
+    ty: std.meta.Ty,
+    item: std.meta.Ty,
+    out: bool,
+}
+
+/// Get a stream's end of the pipe for `body`.
+priv fn with_stream(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    stream: Stream,
+    body: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let get = std.meta.declared_use(s, if stream.out { "py.internal.sink" } else { "py.internal.receiver" })?
+    let release = std.meta.declared_use(s, "${if stream.out { SINK } else { RECEIVER }}.release")?
+    let which = std.meta.push_expr(mut b, .Uint { value: if stream.out { 1 } else { 0 } })
+    let item = stream.item
+    let v = std.meta.local(mut b, stream.name)
+    let action: std.meta.Expr = quote { $release::<$item>(move $v) }
+    let held = std.meta.push_expr(mut b, .Defer { action, body })
+    let value: std.meta.Expr = quote { $get::<$item>($which) }
+    std.meta.let_expr(mut b, stream.name, stream.ty, value, held)
 }
 
 /// How many arguments Python gives an operation. A constructor's `class` isn't one of them.
@@ -461,17 +563,20 @@ priv fn service_plan(s: std.meta.Schema, methods: bool) -> std.meta.DerivePlan f
     let functions = ""
     let errors: Vec<std.meta.Def> = []
     let arms: Vec<std.meta.MatchArm> = []
+    let pipes: Vec<std.meta.MatchArm> = []
     let hints: Vec<std.meta.Expr> = []
     for k in 0..ops.len() {
         let op = ops[k]
         let kind = if methods { kind_of(s, op)? } else { "def" }
         let shown = operation_name(s, op, kind)?
-        let Signature { text, spec } = signature(kind, op.sig.params)?
-        put(mut functions, [kind.clone(), "$k", shown.clone(), "$shown($text)\n--\n\n${op.doc.trim()}"])
+        let mode = mode_of(s, op, kind)?
+        let Signature { text, spec } = signature(s, kind, shown_params(s, op))?
+        put(mut functions, ["$mode$kind", "$k", shown.clone(), "$shown($text)\n--\n\n${op.doc.trim()}"])
         functions.push(spec)
         operation_hints(mut b, s, op, kind, mut hints)?
         let body = operation(mut b, s, op, kind, mut errors)?
         arms.push(numbered_arm(mut b, k, body))
+        for p in op.sig.params { pipes.append_copy(pipe_arms(mut b, s, k, p)?) }
     }
     let zero = std.meta.u64_lit(mut b, 0)
     let spec = ""
@@ -490,10 +595,32 @@ priv fn service_plan(s: std.meta.Schema, methods: bool) -> std.meta.DerivePlan f
     let target_t = std.meta.push_ty(mut b, .Named { def: s.target, args: [] })
     let spec_e = std.meta.str_lit(mut b, spec)
     let items = entry_points(mut b, s, name, [target_t], arms, zero, spec_e, [])?
+    // Without the service, as Python uses pipes at any time, and a layer can use Python.
+    items.push(dispatch_function(mut b, s, "$name.Py.pipes", [], pipes, zero)?)
     let all_hints = std.meta.declared_use(s, "py.internal.all_hints")?
     let hints_e: std.meta.Expr = quote { $all_hints([..$hints], "", []) }
     items.push(hints_function(mut b, s, name, hints_e, [])?)
     std.meta.items(b, items)
+}
+
+/// The operations on a pipe have the number of the function in their low bits. Those on the pipe out come after the others.
+priv fn pipe_arms(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    k: u64,
+    p: std.meta.ParamSig,
+) -> Vec<std.meta.MatchArm> fails { std.meta.Refused } {
+    let sink = std.meta.instance_item(s, p.ty, SINK)
+    let item = sink ?? std.meta.instance_item(s, p.ty, RECEIVER) ?? return []
+    let use = std.meta.declared_use(s, if sink is .Some(_) { "py.internal.pipe_out" } else { "py.internal.pipe_in" })?
+    let word = std.meta.param(mut b, 1)
+    let arms: Vec<std.meta.MatchArm> = []
+    for operation in 1..=PASS {
+        let operation_e = std.meta.u64_lit(mut b, operation)
+        let part = operation + if sink is .Some(_) { PASS } else { 0 }
+        arms.push(numbered_arm(mut b, k | part << 16, quote { $use::<$item>($operation_e, $word) }))
+    }
+    arms
 }
 
 /// Add the hints for an operation: one for each parameter in the spec, empty for the instance or class, and the result's.
@@ -504,9 +631,18 @@ priv fn operation_hints(
     kind: str,
     mut hints: Vec<std.meta.Expr>,
 ) fails { std.meta.Refused } {
+    let generated: Option<std.meta.Ty> = .None
     for i in 0..op.sig.params.len() {
         let p = op.sig.params[i]
         if i == 0 && kind == "new" && p.name == "class" { continue }
+        if std.meta.instance_item(s, p.ty, SINK) is .Some(item) {
+            generated = .Some(item)
+            continue
+        }
+        if std.meta.instance_item(s, p.ty, RECEIVER) is .Some(item) {
+            hints.push(hint_of_type(mut b, s, "iterable", item)?)
+            continue
+        }
         let bound = i == 0 && kind != "new" && kind != "def"
         let starred = std.meta.attr_bool(p.attrs, "args")? || std.meta.attr_bool(p.attrs, "kwargs")?
         // Python wants the type of one argument, rather than of the `Vec` or `Map` with all of them.
@@ -523,6 +659,8 @@ priv fn operation_hints(
     hints.push(
         if own {
             std.meta.str_lit(mut b, "typing.Self")
+        } else if generated is .Some(item) {
+            hint_of_type(mut b, s, "generator", item)?
         } else if next && std.meta.instance_item(s, ty, "std.Option") is .Some(item) {
             hint_of_type(mut b, s, "result", item)?
         } else {
@@ -531,7 +669,7 @@ priv fn operation_hints(
     )
 }
 
-/// The hint of a type, as an `argument` or a `result`.
+/// The hint of a type, as an `argument` or a `result`, or of what an `iterable` or a `generator` has.
 priv fn hint_of_type(mut b: std.meta.Builder, s: std.meta.Schema, use: str, ty: std.meta.Ty) -> std.meta.Expr
     fails { std.meta.Refused } {
     let hint = std.meta.declared_use(s, "py.internal.${use}_hint")?
@@ -569,7 +707,31 @@ priv fn numbered_arm(mut b: std.meta.Builder, number: u64, body: std.meta.Expr) 
     std.meta.arm(mut b, pattern, body)
 }
 
-/// `{T}.Py.dispatch`, with an arm for each operation, and `{T}.Py.spec`.
+/// A function that has an arm for each operation.
+priv fn dispatch_function(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    name: str,
+    move needs: Vec<std.meta.Ty>,
+    move arms: Vec<std.meta.MatchArm>,
+    otherwise: std.meta.Expr,
+) -> std.meta.Item fails { std.meta.Refused } {
+    let wild = std.meta.wild_pat(mut b)
+    arms.push(std.meta.arm(mut b, wild, otherwise))
+    let u64_t = std.meta.push_ty(mut b, .Scalar { kind: .U64 })
+    needs.push(std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "py.Python")?, args: [] }))
+    let operation_e = std.meta.param(mut b, 0)
+    .Fn {
+        name: name.clone(),
+        params: [parameter("operation", u64_t), parameter("arguments", u64_t)],
+        return_type: u64_t,
+        needs,
+        overflow: .Default,
+        body: std.meta.match_expr(mut b, operation_e, arms),
+    }
+}
+
+/// `{T}.Py.dispatch` and `{T}.Py.spec`.
 priv fn entry_points(
     mut b: std.meta.Builder,
     s: std.meta.Schema,
@@ -580,23 +742,9 @@ priv fn entry_points(
     spec: std.meta.Expr,
     spec_params: Vec<std.meta.ParamSig>,
 ) -> Vec<std.meta.Item> fails { std.meta.Refused } {
-    let wild = std.meta.wild_pat(mut b)
-    arms.push(std.meta.arm(mut b, wild, otherwise))
-    let u64_t = std.meta.push_ty(mut b, .Scalar { kind: .U64 })
     let str_t = std.meta.push_ty(mut b, .Str)
-    let python_t = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "py.Python")?, args: [] })
-    needs.push(python_t)
-    let operation_e = std.meta.param(mut b, 0)
-    let dispatch = std.meta.match_expr(mut b, operation_e, arms)
     [
-        .Fn {
-            name: "$name.Py.dispatch",
-            params: [parameter("operation", u64_t), parameter("arguments", u64_t)],
-            return_type: u64_t,
-            needs,
-            overflow: .Default,
-            body: dispatch,
-        },
+        dispatch_function(mut b, s, "$name.Py.dispatch", needs, arms, otherwise)?,
         .Fn {
             name: "$name.Py.spec",
             params: spec_params.clone(),

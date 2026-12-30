@@ -4,6 +4,7 @@ import gc
 import importlib
 import resource
 import sys
+import threading
 import tracemalloc
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -50,6 +51,8 @@ def fails_without_memory(run: Callable[[], object], allocation: int) -> bool:
 
 def check_that_nothing_is_kept(run: Callable[[int], None], values: Sequence[object]) -> None:
     """Run something many times, and check that memory and the values' reference counts stay the same."""
+    trace = threading.gettrace()
+    threading.settrace(None)  # since coverage keeps some memory for every thread that it traces
     run(100)
     gc.collect()
     before = [sys.getrefcount(value) for value in values]
@@ -63,6 +66,7 @@ def check_that_nothing_is_kept(run: Callable[[int], None], values: Sequence[obje
     gc.collect()
     grown = tracemalloc.get_traced_memory()[0] - traced
     tracemalloc.stop()
+    threading.settrace(trace)
     assert [sys.getrefcount(value) for value in values] == before
     assert abs(sys.getrefcount(None) - nones) < 1_000  # not exact, as everything uses it
     assert grown < 10_000
