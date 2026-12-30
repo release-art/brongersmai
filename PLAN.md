@@ -67,6 +67,8 @@ Each odd part of the design has a cause in Blood 0.0.26. Check these when Blood 
 - **Every error type is its own exception class,** with a built-in base that the author chooses. `BloodTrap` derives from
   `BaseException`, like PyO3's `PanicException`.
 - **A kept object is a number,** not a linear value, so that it can be stored anywhere. Forgetting to release it leaks it.
+- **A release is a tag.** Pushing `v0.1.0` runs all of CI, and then publishes to Test PyPI and PyPI. They trust the
+  workflow, so there is no password to keep. Merging publishes nothing.
 - **The example is the template.** Copying `examples/word-count` replaces a generator, and CI builds its wheels.
 - **Apache-2.0, and MIT for `tools/`.** Blood is MIT, and could then absorb the tools. Its runtime is linked into every extension,
   so the build adds its licence, its third-party notices and ours.
