@@ -1,0 +1,135 @@
+/// Call `py.derive_module` as a normal function. The compiler runs it while it builds, where `blood-cov` can't see it.
+namespace driver
+
+/// The schemas' definitions, by index: the derived service, what the derive may use, a marker, and errors.
+priv const FIRST_USE: u64 = 1
+priv const DETACH: u64 = 6
+priv const RAISED: u64 = 5
+priv const FAULT: u64 = 7
+priv const ODD: u64 = 8
+priv const OTHER_FAULT: u64 = 9
+priv const NOT_AN_ERROR: u64 = 10
+/// The only type the operations need.
+priv const TEXT: std.meta.Ty = std.meta.Ty { id: 0 }
+
+priv fn named(path: str, shape: std.meta.DefShape) -> std.meta.DefInfo {
+    let name = path[(path.find(".") ?? 0) + 1..].clone()
+    std.meta.DefInfo {
+        name,
+        has_origin: true,
+        shape: shape.clone(),
+        path: path.clone(),
+        generic_path: "",
+        type_args: [],
+    }
+}
+
+priv fn field(name: str) -> std.meta.Field {
+    std.meta.Field { name: name.clone(), ty: TEXT, born: name.clone(), attrs: [], refined: .None }
+}
+
+priv fn schema(shape: std.meta.DefShape) -> std.meta.Schema {
+    let odd: Vec<std.meta.Variant> = [
+        std.meta.Variant { name: "Plain", fields: [], attrs: [] },
+        std.meta.Variant { name: "Pair", fields: [field("0"), field("1")], attrs: [], positional: true },
+        std.meta.Variant { name: "Named", fields: [field("why")], attrs: [] },
+    ]
+    std.meta.Schema {
+        target: std.meta.Def { id: 0 },
+        trait_def: std.meta.Def { id: 1 },
+        defs: [
+            named("driver.Service", shape),
+            named("py.Python", .Other),
+            named("py.internal.arg", .Other),
+            named("py.internal.ret", .Other),
+            named("py.internal.raise", .Other),
+            named("py.Raised", .Struct { linear: false, fields: [] }),
+            named("py.Detach", .Other),
+            named("driver.Fault", .Struct { linear: false, fields: [field("why")] }),
+            named("driver.Odd", .Enum { linear: false, variants: odd }),
+            named("other.Fault", .Struct { linear: false, fields: [] }),
+            named("driver.NotAnError", .Other),
+        ],
+        types: [.Str],
+        implemented: [],
+        uses: [std.meta.Def { id } for id in FIRST_USE..DETACH],
+    }
+}
+
+priv fn parameter(name: str, attrs: Vec<std.meta.AttrArg>) -> std.meta.ParamSig {
+    std.meta.ParamSig { name: name.clone(), ty: TEXT, convention: .Read, attrs: attrs.clone(), refined: .None }
+}
+
+priv fn set(key: str) -> std.meta.AttrArg { std.meta.AttrArg { key: key.clone(), value: .Bool { value: true } } }
+
+priv fn default (value: str) -> std.meta.AttrArg {
+    std.meta.AttrArg { key: "default", value: .Str { value: value.clone() } }
+}
+
+priv fn operation(name: str, params: Vec<std.meta.ParamSig>, fails: Vec<u64>, attrs: Vec<u64>) -> std.meta.OpSig {
+    std.meta.OpSig {
+        sig: std.meta.FnSig {
+            name: name.clone(),
+            params: params.clone(),
+            return_type: TEXT,
+            fails: [std.meta.Def { id } for id in fails],
+            needs: [],
+        },
+        suspends: false,
+        attrs: [std.meta.Attr { by: std.meta.Def { id }, args: [] } for id in attrs],
+        doc: "Does $name.",
+    }
+}
+
+/// Derive a service with these operations, and print the plan's outcome.
+priv fn derive(what: str, ops: Vec<std.meta.OpSig>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    show(what, schema(.Service { ops: ops.clone(), mounts: [], attrs: [], doc: "A service." }))?
+}
+
+priv fn show(what: str, s: std.meta.Schema) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let outcome = match py.derive_module(s) {
+        .Refuse { field, reason } => "refused: $field: $reason"
+        .Items { items, .. } => "${items.len()} items"
+        _ => "something else"
+    }
+    std.sys.Stdio.write_out("$what: $outcome\n")?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    derive("nothing", [])?
+    derive("no arguments", [operation("a", [], [], [])])?
+    derive(
+        "arguments",
+        [
+            operation(
+                "a",
+                [
+                    parameter("p", [set("positional_only")]),
+                    parameter("q", [default("1")]),
+                    parameter("r", [set("keyword_only")]),
+                    parameter("s", [set("keyword_only")]),
+                ],
+                [],
+                [],
+            ),
+        ],
+    )?
+    derive(
+        "errors",
+        [
+            operation("a", [], [FAULT, ODD], []),
+            operation("b", [], [ODD, RAISED], []),
+            operation("c", [], [RAISED], []),
+        ],
+    )?
+    derive("detached", [operation("a", [], [], [DETACH]), operation("b", [], [], [FAULT])])?
+
+    show("not a service", schema(.Other))?
+    let changed = parameter("p", [])
+    changed.convention = .Inout
+    derive("changed argument", [operation("a", [changed], [], [])])?
+    derive("both kinds", [operation("a", [parameter("p", [set("positional_only"), set("keyword_only")])], [], [])])?
+    derive("missing default", [operation("a", [parameter("p", [default("1")]), parameter("q", [])], [], [])])?
+    derive("not an error", [operation("a", [], [NOT_AN_ERROR], [])])?
+    derive("same name twice", [operation("a", [], [FAULT, OTHER_FAULT], [])])?
+}

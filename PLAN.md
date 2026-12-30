@@ -3,8 +3,8 @@
 Python bindings for [Blood](https://github.com/anomalyco/blood), aiming at feature parity with PyO3.
 
 Assessed 2026-12-29 against Blood `dev` at `44b0126` (latest release v0.0.26) and PyO3 0.30.1.
-**Evidence level: Phase 0 spike completed** with the v0.0.26 compiler on macOS arm64 and Linux arm64.
-Phases 1 to 5 are still estimates.
+**Evidence level: Phase 1 is built** with the v0.0.26 compiler and tested on macOS arm64, Linux x86-64 and Linux arm64.
+Phases 2 to 5 are still estimates.
 
 ## Verdict
 
@@ -51,7 +51,16 @@ with the trap guard. A method call adds about 35 ns for taking the instance out 
 putting it back; Blood has a cheaper cached-key API that Phase 3 should try. This matters only for very
 small functions called in tight loops.
 
-Not covered: Linux x86-64 (the archive builds, but was not linked or run), setuptools driving the
+**After Phase 1,** the same measurement on the real bridge. The PyO3 module was written again for it, so its numbers
+differ from those above:
+
+| Call | Blood | PyO3 | Ratio |
+|---|---|---|---|
+| `zero()` | 34 ns | 13 ns | 2.6 |
+| `greet(str)` | 86 ns | 48 ns | 1.8 |
+| `count(str, int)` | 96 ns | 29 ns | 3.3 |
+
+Not covered by the spike: Linux x86-64 (the archive builds, but was not linked or run), setuptools driving the
 Linux link (gcc was called by hand), and free-threaded Python.
 
 ## What Blood gives us
@@ -129,11 +138,17 @@ layer Text.Live: Text { fn count(s: str, min_len: i64) -> i64 fails { TooLong } 
   `Python<'py>` token. A function without it can run with the GIL released, and the compiler checks
   that. The check does not extend to closures (blocker 8). The shim restores the GIL if a detached call
   traps.
+  A forked task can't use Python at all: the compiler refuses that.
+- **The machine is a layer too.** The generated file provides `std.sys.Host` and `std.tasks.PoolTasks`, which a user's
+  package can't provide itself. A layer that `needs { std.sys.Fs }` just gets it, at no cost per call.
+- **Submodules come from the build configuration,** as a Blood service can't contain another.
+- **Every error type is its own exception class,** made per module, with a built-in base the author chooses.
+  `BloodTrap` derives from `BaseException`, like PyO3's `PanicException`.
 - **Objects.** The Python object stores a slot number. A method takes the value out of the `SlotMap`
   and puts it back after, so re-entry raises "already borrowed", like PyO3's runtime borrow check.
   Python references held by an instance live in the C object, so the shim alone handles cyclic GC.
 - **Packaging.** A small setuptools `build_ext` subclass copies in the bridge sources, runs `blood build --emit staticlib` and passes
-  the archive as `extra_objects`. setuptools then supplies link flags, file naming, stable-ABI tags
+  the archive as `extra_objects`. A debug build (`--debug`) keeps Blood's symbols, for lldb and `blood-cov`. setuptools then supplies link flags, file naming, stable-ABI tags
   and wheels, and `cibuildwheel` works on top. No `maturin` equivalent is needed.
 
 ### Defaults chosen
@@ -154,7 +169,7 @@ The rules are in [AGENTS.md](AGENTS.md). How each language meets them, from Phas
 | | Warnings as errors | Lines | Branches |
 |---|---|---|---|
 | Python | pytest, pyright strict, ruff | `coverage` | `coverage` |
-| C shim | `-Wall -Wextra -Werror`, in tests and CI only | `llvm-cov` | `llvm-cov`; failed allocations need fault injection |
+| C shim | `-Wall -Wextra -Werror`, in tests and CI only | `llvm-cov` | `llvm-cov`; failed allocations come from CPython's `_testcapi.set_nomemory` |
 | Blood | `blood lint`, plus our style checker | Our coverage tool | Exception, see below |
 
 - **CI caches the compiler.** The download is 137 MiB on Linux x86-64: pinned by version and SHA-256, and
@@ -171,8 +186,8 @@ Blood has no coverage tool and no formatter, and `blood lint` doesn't check the 
 in `tools/`, usable on any Blood project and shaped so that Blood could absorb them.
 
 **[`tools/blood-cov`](tools/blood-cov/README.md): line coverage. Built.** `blood build --symbols` writes source line
-tables, so lldb with one breakpoint per line can tell which lines run. Works on programs and on the spike extension
-inside Python, on macOS; CI runs its tests on Linux.
+tables, so lldb with a breakpoint on each line of each function can tell which lines run. Works on programs, and on an
+extension inside Python.
 - **Code that runs in the compiler.** A derive runs while Blood builds, so the extension doesn't hold it and the tool
   reports it as missed. But a derive is an ordinary function: a small program can call it with a `Schema` made by
   hand, and the tool measures that. Tried on the prototype's derive with an empty `Schema`.
@@ -240,7 +255,7 @@ Blood code is written under the gates.
 *Done when* CI runs all three on a sample package, and the formatter passes its safety check on Blood's own
 source.
 
-**1. Functions (about 1,500 lines).** The C gates, then modules, signatures, scalars, strings,
+**1. Functions (about 1,500 lines). Done.** The C gates, then modules, signatures, scalars, strings,
 errors, traps, GIL release.
 *Done when* the word-count example installs with `pip install .` and passes under a debug Python build.
 
@@ -262,6 +277,7 @@ when something needs it.
 |---|---|---|
 | Blood releases break the bridge | Near certain | Exact pin; run CI against new releases before moving; use `blood rewrite` |
 | Unsound compiler: its ownership checker "still accepts some unsafe programs" | Likely at some point | Keep raw pointers in C; run tests with sanitizers |
+| Blood's compiler crashes on Linux arm64 in unoptimised builds with symbols | Confirmed, 1 build in 5 | Release builds aren't affected, so users see it only with `--debug`. CI is x86-64. Ready to [report](docs/upstream-issues.md) |
 | A trap leaks the heap memory its call owned | Confirmed | 100,000 traps holding 8 kB each leaked about 780 MiB. Treat traps as bugs, not control flow; use `fails` for expected errors |
 | Upstream won't take patches (outside pull requests are closed) | Certain | The design needs none. Issues for blockers 1, 3, 4 and the trap leak wait until we are open source |
 | A Blood release changes the parser our style tool uses | Likely | Same exact pin; the tool uses few parser calls |

@@ -1,0 +1,6 @@
+Package {
+    name: "driver"
+    src: "."
+    caps: [.Stdio]
+    deps: [Dep { name: "py", allow_ffi: true }]
+}

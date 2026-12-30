@@ -1,0 +1,256 @@
+/// A Blood service as a Python module.
+namespace py
+
+/// Settings for `@py.Module(..)`.
+pub struct Module.Attrs {
+    /// On a parameter: its default, as Python source.
+    pub default: str = ""
+    /// On a parameter: it can't be passed by keyword. The parameters before it can't either.
+    pub positional_only: bool = false
+    /// On a parameter: it must be passed by keyword. So must the parameters after it.
+    pub keyword_only: bool = false
+    /// On an error: the built-in exception that its class derives from.
+    pub base: str = "Exception"
+}
+
+/// Expose a `service` as a Python module, with a function for each operation.
+///
+/// Writes `{T}.Py.dispatch`, which runs one operation, and `{T}.Py.spec`, which tells `shim.c` what to build.
+@deriver(
+    derive_module,
+    attrs: Module.Attrs,
+    outputs: ["fn {T}.Py.dispatch", "fn {T}.Py.spec"],
+    uses: [Python, py.internal.arg, py.internal.ret, py.internal.raise, Raised],
+)
+pub trait Module {}
+
+/// On an operation: run it with the GIL released. It must not use Python.
+pub trait Detach {}
+
+@budget(max_steps: 5000000)
+pub fn derive_module(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { module_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+/// Add strings to the spec, each ending in a zero byte.
+priv fn put(mut spec: str, words: Vec<str>) {
+    for word in words {
+        spec.push(word)
+        spec.push_byte(0)
+    }
+}
+
+priv fn refusal(field: str, reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason: reason.clone() }
+}
+
+/// An operation's parameters, as Python writes them and as the spec does.
+priv struct Signature {
+    text: str,
+    spec: str,
+}
+
+priv fn signature(params: Vec<std.meta.ParamSig>) -> Signature fails { std.meta.Refused } {
+    let positional: u64 = 0
+    for i in 0..params.len() {
+        if std.meta.attr_bool(params[i].attrs, "positional_only")? { positional = i + 1 }
+    }
+    let words: Vec<str> = []
+    let spec = ""
+    let keyword = false
+    let optional = false
+    for i in 0..params.len() {
+        let p = params[i]
+        if p.convention is .Inout { fail refusal(p.name, "a Python function can't change its argument: remove `mut`") }
+        let default = std.meta.attr_str(p.attrs, "default", "")?
+        if !keyword && std.meta.attr_bool(p.attrs, "keyword_only")? {
+            if i < positional { fail refusal(p.name, "a parameter can't be both `positional_only` and `keyword_only`") }
+            keyword = true
+            words.push("*")
+            put(mut spec, ["*"])
+        }
+        if default.is_empty() {
+            if optional && !keyword { fail refusal(p.name, "it needs a `default`, as a parameter before it has one") }
+            words.push(p.name.clone())
+        } else {
+            optional = true
+            words.push("${p.name}=$default")
+        }
+        put(mut spec, [p.name.clone(), default])
+        if i + 1 == positional {
+            words.push("/")
+            put(mut spec, ["/"])
+        }
+    }
+    put(mut spec, [""])
+    Signature { text: std.text.join(words, ", "), spec }
+}
+
+/// `catch` arms that turn an operation's errors into Python exceptions.
+priv fn catch_arms(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    fails: Vec<std.meta.Def>,
+    mut errors: Vec<std.meta.Def>,
+) -> Vec<std.meta.MatchArm> fails { std.meta.Refused } {
+    let raise = std.meta.declared_use(s, "py.internal.raise")?
+    let arms: Vec<std.meta.MatchArm> = []
+    for error in fails {
+        let info = std.meta.def_info(s, error)
+        if info.path == "py.Raised" { continue }
+        let index = for i in 0..errors.len() { if errors[i].id == error.id { break i } } else { errors.len() }
+        if index == errors.len() { errors.push(error) }
+        let index_e = std.meta.u64_lit(mut b, index)
+        let error_t = std.meta.push_ty(mut b, .Named { def: error, args: [] })
+        // Blood lets a `catch` bind an error whole only where it is the only one, so take each apart and rebuild it.
+        match info.shape {
+            .Struct { fields, .. } => {
+                let pattern = std.meta.push_pat(mut b, .Struct { ty: error, fields: bindings(mut b, fields) })
+                let whole = std.meta.push_expr(
+                    mut b,
+                    .StructInit { ty: error, type_args: [], fields: values(mut b, fields) },
+                )
+                let body: std.meta.Expr = quote { $raise::<$error_t>($index_e, $whole) }
+                arms.push(std.meta.arm(mut b, pattern, body))
+            }
+            .Enum { variants, .. } => {
+                for v in variants {
+                    let pattern = std.meta.push_pat(
+                        mut b,
+                        .Variant { ty: error, variant: v.name.clone(), fields: bindings(mut b, v.fields) },
+                    )
+                    let fields = values(mut b, v.fields)
+                    let whole = if std.meta.is_positional(v.fields) {
+                        std.meta.positional_variant(mut b, error, v.name, fields)
+                    } else {
+                        std.meta.push_expr(
+                            mut b,
+                            .EnumInit { ty: error, type_args: [], variant: v.name.clone(), fields },
+                        )
+                    }
+                    let body: std.meta.Expr = quote { $raise::<$error_t>($index_e, $whole) }
+                    arms.push(std.meta.arm(mut b, pattern, body))
+                }
+            }
+            _ => fail refusal(info.name, "an error must be a `struct` or an `enum`")
+        }
+    }
+    arms
+}
+
+priv fn bindings(mut b: std.meta.Builder, fields: Vec<std.meta.Field>) -> Vec<std.meta.PatField> {
+    [std.meta.PatField { name: f.name.clone(), pat: std.meta.bind_pat(mut b, "py_e_${f.name}") } for f in fields]
+}
+
+priv fn values(mut b: std.meta.Builder, fields: Vec<std.meta.Field>) -> Vec<std.meta.FieldInit> {
+    [std.meta.FieldInit { name: f.name.clone(), value: std.meta.local(mut b, "py_e_${f.name}") } for f in fields]
+}
+
+/// The code that runs one operation: convert the arguments, call it, convert the result.
+priv fn operation(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    op: std.meta.OpSig,
+    mut errors: Vec<std.meta.Def>,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let arg = std.meta.declared_use(s, "py.internal.arg")?
+    let ret = std.meta.declared_use(s, "py.internal.ret")?
+    let python = std.meta.declared_use(s, "py.Python")?
+    let raised = std.meta.declared_use(s, "py.Raised")?
+    let target = s.target
+    let steps: Vec<std.meta.Step> = []
+    let arguments: Vec<std.meta.CallArg> = []
+    for i in 0..op.sig.params.len() {
+        let p = op.sig.params[i]
+        let first = std.meta.param(mut b, 1)
+        let index = std.meta.u64_lit(mut b, i)
+        let value: std.meta.Expr = quote { $arg::<$(p.ty)>($first + $index)? }
+        let name = std.meta.numbered("py_a_", i)
+        steps.push(.Let { name: name.clone(), ty: p.ty, value })
+        arguments.push(std.meta.CallArg { convention: p.convention, value: std.meta.local(mut b, name) })
+    }
+    let op_name = op.sig.name.clone()
+    let called: std.meta.Expr = if op.sig.fails.is_empty() {
+        quote { $target.$op_name(..$arguments) }
+    } else {
+        quote { $target.$op_name(..$arguments)? }
+    }
+    let detached = for a in op.attrs { if std.meta.def_info(s, a.by).path == "py.Detach" { break true } } else { false }
+    if detached {
+        let detach: std.meta.Expr = quote { $python.detach() }
+        let attach: std.meta.Expr = quote { $python.attach() }
+        let deferred = std.meta.push_expr(mut b, .Defer { action: attach, body: called })
+        called = std.meta.block_tail(mut b, [detach], deferred)
+    }
+    let result: std.meta.Expr = quote { $ret::<$(op.sig.return_type)>($called) }
+    let body = std.meta.seq(mut b, steps, result)
+    let arms = catch_arms(mut b, s, op.sig.fails, mut errors)?
+    let is_raised = for f in op.sig.fails { if f.id == raised.id { break true } } else { false }
+    if is_raised || !op.sig.params.is_empty() {
+        let pattern = std.meta.push_pat(mut b, .Struct { ty: raised, fields: [] })
+        let zero = std.meta.u64_lit(mut b, 0)
+        arms.push(std.meta.arm(mut b, pattern, zero))
+    }
+    if arms.is_empty() { return body }
+    std.meta.push_expr(mut b, .Try { body, arms, pass_on: false })
+}
+
+priv fn module_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let std.meta.DefInfo { name, shape, .. } = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Service { ops, doc, .. } = shape else {
+        fail refusal("", "`@derive(py.Module)` needs a `service`")
+    }
+    let b = std.meta.builder(s)
+    let functions = ""
+    let errors: Vec<std.meta.Def> = []
+    let arms: Vec<std.meta.MatchArm> = []
+    for k in 0..ops.len() {
+        let op = ops[k]
+        let Signature { text, spec } = signature(op.sig.params)?
+        put(mut functions, ["def", op.sig.name.clone(), "${op.sig.name}($text)\n--\n\n${op.doc.trim()}"])
+        functions.push(spec)
+        let pattern = std.meta.push_pat(mut b, .U64 { value: k })
+        let body = operation(mut b, s, op, mut errors)?
+        arms.push(std.meta.arm(mut b, pattern, body))
+    }
+    let wild = std.meta.wild_pat(mut b)
+    let zero = std.meta.u64_lit(mut b, 0)
+    arms.push(std.meta.arm(mut b, wild, zero))
+
+    let spec = ""
+    put(mut spec, [doc.trim()])
+    for i in 0..errors.len() {
+        let error = std.meta.def_info(s, errors[i])
+        for j in 0..i {
+            if std.meta.def_info(s, errors[j]).name == error.name {
+                fail refusal(error.name, "two errors would make Python classes of the same name")
+            }
+        }
+        let base = std.meta.attr_str(std.meta.def_attrs(s, errors[i]), "base", "Exception")?
+        put(mut spec, ["error", error.name.clone(), base, error.doc.trim()])
+    }
+    spec.push(functions)
+
+    let u64_t = std.meta.push_ty(mut b, .Scalar { kind: .U64 })
+    let str_t = std.meta.push_ty(mut b, .Str)
+    let target_t = std.meta.push_ty(mut b, .Named { def: s.target, args: [] })
+    let python_t = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "py.Python")?, args: [] })
+    let operation_e = std.meta.param(mut b, 0)
+    let dispatch = std.meta.match_expr(mut b, operation_e, arms)
+    let spec_e = std.meta.str_lit(mut b, spec)
+    let items: Vec<std.meta.Item> = [
+        .Fn {
+            name: "$name.Py.dispatch",
+            params: [
+                std.meta.ParamSig { name: "operation", ty: u64_t, convention: .Read, attrs: [], refined: .None },
+                std.meta.ParamSig { name: "arguments", ty: u64_t, convention: .Read, attrs: [], refined: .None },
+            ],
+            return_type: u64_t,
+            needs: [target_t, python_t],
+            overflow: .Default,
+            body: dispatch,
+        },
+        .Fn { name: "$name.Py.spec", params: [], return_type: str_t, needs: [], overflow: .Default, body: spec_e },
+    ]
+    std.meta.items(b, items)
+}

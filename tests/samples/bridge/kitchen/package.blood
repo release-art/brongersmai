@@ -1,0 +1,6 @@
+Package {
+    name: "kitchen"
+    src: "."
+    caps: []
+    deps: [Dep { name: "py", allow_ffi: true }]
+}

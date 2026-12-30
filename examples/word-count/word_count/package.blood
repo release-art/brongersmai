@@ -1,0 +1,7 @@
+/// Text helpers for Python.
+Package {
+    name: "word_count"
+    src: "."
+    caps: []
+    deps: [Dep { name: "py", allow_ffi: true }]
+}

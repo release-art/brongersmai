@@ -9,5 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Functions: a Blood `service` becomes a Python module, with signatures, defaults, docs, numbers, strings, bytes,
+  `Option`, typed errors, crashes as `BloodTrap`, GIL release and submodules.
+- `BloodExtension` and `build_ext`, which build it with setuptools, and an example in `examples/word-count`.
 - `tools/blood-cov`: line coverage for Blood code.
 - `tools/blood-style`: naming checks and a formatter for Blood code.

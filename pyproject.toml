@@ -5,7 +5,7 @@ description = "Python bindings for the Blood language"
 authors = [
     {name = "Release.art Ltd"},
 ]
-dependencies = []
+dependencies = ["setuptools>=80"]
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -41,6 +41,7 @@ dev = [
     "coverage[toml]",
     "ruff>=0.17.5",
     "pyright>=1.1.414",
+    "pdm-backend>=2.5.0",
 ]
 
 [build-system]
@@ -105,6 +106,7 @@ forced-separate = ["tests"]
 
 [tool.pyright]
 include = ["src", "tests", "tools"]
+stubPath = "typings"
 extraPaths = ["tools/blood-cov"]
 pythonVersion = "3.11"
 venvPath = "."
@@ -131,7 +133,7 @@ addopts = """\
 filterwarnings = ["error"]  # a warning fails the test run; see AGENTS.md
 python_files = ["test_*.py"]
 testpaths = ["tests", "tools"]
-pythonpath = ["tools/blood-cov"]
+pythonpath = [".", "tools/blood-cov"]
 
 [tool.coverage.run]
 branch = true
