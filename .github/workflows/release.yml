@@ -24,7 +24,7 @@ jobs:
       contents: read
       id-token: write  # PyPI trusts this workflow, so there is no password
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # The files that the wheels were built and tested with.
       - uses: actions/download-artifact@v8
         with:
