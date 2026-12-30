@@ -271,10 +271,7 @@ priv fn into_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
         }
         .Enum { variants, .. } => {
             for w in variants {
-                let pattern = std.meta.push_pat(
-                    mut b,
-                    .Variant { ty: s.target, variant: w.name.clone(), fields: bindings(mut b, w.fields) },
-                )
+                let pattern = variant_pattern(mut b, s.target, w)
                 let made = if w.fields.is_empty() {
                     let name = std.meta.str_lit(mut b, w.name)
                     val_of(mut b, s, "Str", quote { $name.clone() })?

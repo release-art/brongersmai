@@ -60,10 +60,7 @@ priv fn class_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
                     let field = std.meta.local(mut b, "py_e_${f.name}")
                     hold_field(mut b, s, f, field, mut held)?
                 }
-                let bound = std.meta.push_pat(
-                    mut b,
-                    .Variant { ty: s.target, variant: w.name.clone(), fields: bindings(mut b, w.fields) },
-                )
+                let bound = variant_pattern(mut b, s.target, w)
                 let all = joined(mut b, s, held)?
                 holds.push(std.meta.arm(mut b, bound, all))
             }
@@ -300,7 +297,7 @@ priv fn enum_repr(
 ) fails { std.meta.Refused } {
     let arms: Vec<std.meta.MatchArm> = []
     for w in variants {
-        let pattern = std.meta.push_pat(mut b, .Variant { ty: s.target, variant: w.name.clone(), fields: [] })
+        let pattern = variant_pattern(mut b, s.target, w)
         let text = std.meta.str_lit(mut b, "$name.${variant_name(w)?}")
         arms.push(std.meta.arm(mut b, pattern, text))
     }
@@ -390,10 +387,7 @@ priv fn subclass(
     let this = std.meta.local(mut b, "py_a_0")
     for i in 0..w.fields.len() {
         let f = w.fields[i]
-        let pattern = std.meta.push_pat(
-            mut b,
-            .Variant { ty: s.target, variant: w.name.clone(), fields: bindings(mut b, w.fields) },
-        )
+        let pattern = variant_pattern(mut b, s.target, w)
         let field = std.meta.local(mut b, "py_e_${f.name}")
         let copy = std.meta.copy_expr(mut b, field)
         let found: std.meta.Expr = quote { $ret::<$(f.ty)>($copy) }

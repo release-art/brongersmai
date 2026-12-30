@@ -91,7 +91,7 @@ priv fn is_list(s: Syntax, open: u64) -> bool {
     while i < s.partner[open] {
         if is_punct(s, i, .Semi) { return false }
         if is_punct(s, i, .Comma) && !s.joined[i + 1] { commas = true }
-        i = if is_opener(s.tokens[i].kind) { s.partner[i] } else { i + 1 }
+        i = step(s, i)
     }
     commas || is_punct(s, open, .LBracket) || (is_punct(s, open, .LParen) && is_call(s, open))
 }
@@ -147,7 +147,7 @@ priv fn is_single_tuple(s: Syntax, open: u64) -> bool {
     if !is_punct(s, open, .LParen) || is_call(s, open) { return false }
     let i = open + 1
     while !is_punct(s, i, .Comma) || s.joined[i + 1] {
-        i = if is_opener(s.tokens[i].kind) { s.partner[i] } else { i + 1 }
+        i = step(s, i)
     }
     i + 1 == s.partner[open]
 }

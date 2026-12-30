@@ -13,6 +13,7 @@ import textwrap
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache, partial
 from pathlib import Path
 from types import ModuleType
@@ -311,23 +312,16 @@ def test_a_detached_function_can_fail(sink: ModuleType) -> None:
 
 
 def test_eight_threads_can_call_at_once(sink: ModuleType) -> None:
-    wrong: list[object] = []
-
     def work(number: int) -> None:
         for i in range(2_000):
-            if sink.echo_i64(number + i) != number + i or sink.spin(3) != 3:
-                wrong.append(number)
+            assert (sink.echo_i64(number + i), sink.spin(3)) == (number + i, 3)
             with pytest.raises(sink.TooLong):
                 sink.check(str(number) * 30, 1)
             with pytest.raises(sink.BloodTrap):
                 sink.trap_detached("x")
 
-    threads = [threading.Thread(target=work, args=(number,)) for number in range(8)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert not wrong
+    with ThreadPoolExecutor(8) as threads:
+        list(threads.map(work, range(8)))
 
 
 def test_a_layer_can_use_files_and_threads(sink: ModuleType, tmp_path: Path) -> None:

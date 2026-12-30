@@ -4,8 +4,8 @@ import collections
 import os
 import resource
 import sys
-import threading
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from types import ModuleType, SimpleNamespace
 
@@ -464,17 +464,11 @@ def test_objects_that_run_out_of_memory_raise_memory_error(objects: ModuleType, 
 
 
 def test_eight_threads_can_use_objects_at_once(objects: ModuleType) -> None:
-    wrong: list[object] = []
-
     def work(number: int) -> None:
         for i in range(500):
             expected = {str(number): [i, number]}
-            if objects.echo_dict(expected) != expected or objects.temporaries(20) != sum(range(1000, 1020)):
-                wrong.append(number)
+            assert objects.echo_dict(expected) == expected
+            assert objects.temporaries(20) == sum(range(1000, 1020))
 
-    threads = [threading.Thread(target=work, args=(number,)) for number in range(8)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert not wrong
+    with ThreadPoolExecutor(8) as threads:
+        list(threads.map(work, range(8)))

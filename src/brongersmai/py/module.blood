@@ -225,19 +225,8 @@ priv fn catch_arms(
             }
             .Enum { variants, .. } => {
                 for v in variants {
-                    let pattern = std.meta.push_pat(
-                        mut b,
-                        .Variant { ty: error, variant: v.name.clone(), fields: bindings(mut b, v.fields) },
-                    )
-                    let fields = values(mut b, v.fields)
-                    let whole = if std.meta.is_positional(v.fields) {
-                        std.meta.positional_variant(mut b, error, v.name, fields)
-                    } else {
-                        std.meta.push_expr(
-                            mut b,
-                            .EnumInit { ty: error, type_args: [], variant: v.name.clone(), fields },
-                        )
-                    }
+                    let pattern = variant_pattern(mut b, error, v)
+                    let whole = variant_of(mut b, error, v)
                     let body: std.meta.Expr = quote { $raise::<$error_t>($index_e, $whole) }
                     arms.push(std.meta.arm(mut b, pattern, body))
                 }
@@ -250,6 +239,10 @@ priv fn catch_arms(
 
 priv fn bindings(mut b: std.meta.Builder, fields: Vec<std.meta.Field>) -> Vec<std.meta.PatField> {
     [std.meta.PatField { name: f.name.clone(), pat: std.meta.bind_pat(mut b, "py_e_${f.name}") } for f in fields]
+}
+
+priv fn variant_pattern(mut b: std.meta.Builder, ty: std.meta.Def, w: std.meta.Variant) -> std.meta.Pat {
+    std.meta.push_pat(mut b, .Variant { ty, variant: w.name.clone(), fields: bindings(mut b, w.fields) })
 }
 
 priv fn values(mut b: std.meta.Builder, fields: Vec<std.meta.Field>) -> Vec<std.meta.FieldInit> {

@@ -1,20 +1,23 @@
 /// Call the bridge's derives as normal functions. The compiler runs it while it builds, where `blood-cov` can't see it.
 namespace driver
 
-/// The schemas' definitions, by index: a marker, and errors.
-priv const DETACH: u64 = 6
-priv const RAISED: u64 = 5
-priv const FAULT: u64 = 7
-priv const ODD: u64 = 8
-priv const OTHER_FAULT: u64 = 9
-priv const NOT_AN_ERROR: u64 = 10
-priv const ASYNC: u64 = 15
-/// The types that the operations need: text, a list of it, the ends of a pipe of it, and nothing.
+/// The schema's types, by index.
 priv const TEXT: std.meta.Ty = std.meta.Ty { id: 0 }
-priv const TEXTS: std.meta.Ty = std.meta.Ty { id: 1 }
-priv const OUT: std.meta.Ty = std.meta.Ty { id: 2 }
-priv const IN: std.meta.Ty = std.meta.Ty { id: 3 }
-priv const NO_VALUE: std.meta.Ty = std.meta.Ty { id: 4 }
+priv const POINT: std.meta.Ty = std.meta.Ty { id: 1 }
+priv const HANDLE: std.meta.Ty = std.meta.Ty { id: 2 }
+priv const MAYBE: std.meta.Ty = std.meta.Ty { id: 3 }
+priv const PAIR: std.meta.Ty = std.meta.Ty { id: 4 }
+priv const KEPT: std.meta.Ty = std.meta.Ty { id: 5 }
+priv const MANY_KEPT: std.meta.Ty = std.meta.Ty { id: 6 }
+priv const NAMED_KEPT: std.meta.Ty = std.meta.Ty { id: 7 }
+priv const COLOR: std.meta.Ty = std.meta.Ty { id: 8 }
+priv const NOTHING: std.meta.Ty = std.meta.Ty { id: 9 }
+priv const KEPT_PAIR: std.meta.Ty = std.meta.Ty { id: 10 }
+priv const KEPT_ARRAY: std.meta.Ty = std.meta.Ty { id: 11 }
+priv const HOLDER: std.meta.Ty = std.meta.Ty { id: 12 }
+priv const CHOICE: std.meta.Ty = std.meta.Ty { id: 13 }
+priv const OUT: std.meta.Ty = std.meta.Ty { id: 14 }
+priv const IN: std.meta.Ty = std.meta.Ty { id: 15 }
 
 priv fn named(path: str, shape: std.meta.DefShape) -> std.meta.DefInfo {
     let name = path[(path.find(".") ?? 0) + 1..].clone()
@@ -42,84 +45,135 @@ priv fn odd() -> Vec<std.meta.Variant> {
     ]
 }
 
-priv fn schema(shape: std.meta.DefShape) -> std.meta.Schema {
-    std.meta.Schema {
-        target: std.meta.Def { id: 0 },
-        trait_def: std.meta.Def { id: 1 },
-        defs: [
-            named("driver.Service", shape),
-            named("py.Python", .Other),
-            named("py.internal.arg", .Other),
-            named("py.internal.ret", .Other),
-            named("py.internal.raise", .Other),
-            named("py.Raised", .Struct { linear: false, fields: [] }),
-            named("py.Detach", .Other),
-            named("driver.Fault", .Struct { linear: false, fields: [field("why")] }),
-            named("driver.Odd", .Enum { linear: false, variants: odd() }),
-            named("other.Fault", .Struct { linear: false, fields: [] }),
-            named("driver.NotAnError", .Other),
-            named("py.Hints", .Other),
-            named("py.internal.argument_hint", .Other),
-            named("py.internal.result_hint", .Other),
-            named("py.internal.all_hints", .Other),
-            named("py.Async", .Other),
-            named("std.sync.Sink", .Other),
-            named("std.sync.Receiver", .Other),
-            named("std.sync.Sink.release", .Other),
-            named("std.sync.Receiver.release", .Other),
-            named("py.internal.sink", .Other),
-            named("py.internal.receiver", .Other),
-            named("py.internal.pipe_in", .Other),
-            named("py.internal.pipe_out", .Other),
-            named("py.internal.generator_hint", .Other),
-            named("py.internal.iterable_hint", .Other),
-        ],
-        types: [
-            .Str,
-            .Named { def: std.meta.Def { id: 0 }, args: [TEXT] },
-            .Named { def: std.meta.Def { id: 16 }, args: [TEXT] },
-            .Named { def: std.meta.Def { id: 17 }, args: [TEXT] },
-            .Unit,
-        ],
-        implemented: [],
-        uses: [std.meta.Def { id } for id in 1..26],
-    }
+/// The names of the schema's definitions: the target, the trait, and all that a derive may use.
+priv fn names() -> Vec<str> {
+    [
+        "driver.Target",
+        "py.Methods",
+        "driver.Choice",
+        "driver.Color",
+        "driver.Fault",
+        "driver.Holder",
+        "driver.NotAnError",
+        "driver.Odd",
+        "driver.Point",
+        "other.Fault",
+        "py.Async",
+        "py.Constant",
+        "py.Deleter",
+        "py.Detach",
+        "py.FromPy",
+        "py.Getter",
+        "py.Hints",
+        "py.Holds",
+        "py.IntoPy",
+        "py.Kept",
+        "py.Of",
+        "py.Parts",
+        "py.Place",
+        "py.Python",
+        "py.Raised",
+        "py.Setter",
+        "py.Shape",
+        "py.Val",
+        "py.Want",
+        "py.internal.all_hints",
+        "py.internal.any",
+        "py.internal.arg",
+        "py.internal.argument_hint",
+        "py.internal.argument_part",
+        "py.internal.borrow",
+        "py.internal.class_spec",
+        "py.internal.constant",
+        "py.internal.copied",
+        "py.internal.entry",
+        "py.internal.fill",
+        "py.internal.fresh",
+        "py.internal.generator_hint",
+        "py.internal.give_back",
+        "py.internal.held",
+        "py.internal.inner",
+        "py.internal.instance",
+        "py.internal.is",
+        "py.internal.iterable_hint",
+        "py.internal.join",
+        "py.internal.lazily",
+        "py.internal.next",
+        "py.internal.parts",
+        "py.internal.pass_over",
+        "py.internal.pipe_in",
+        "py.internal.pipe_out",
+        "py.internal.raise",
+        "py.internal.receiver",
+        "py.internal.refuse",
+        "py.internal.result_hint",
+        "py.internal.result_part",
+        "py.internal.ret",
+        "py.internal.settle",
+        "py.internal.shaped",
+        "py.internal.sink",
+        "py.internal.table",
+        "py.internal.take",
+        "py.internal.this",
+        "py.internal.val",
+        "py.internal.want",
+        "std.Map",
+        "std.Option",
+        "std.SlotMap",
+        "std.Vec",
+        "std.hot.BoxKey",
+        "std.hot.box_key",
+        "std.sync.Receiver",
+        "std.sync.Receiver.release",
+        "std.sync.Sink",
+        "std.sync.Sink.release",
+    ]
 }
 
-/// The schema of a type to convert, whose derives may use everything that they name.
-priv fn data(shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>) -> std.meta.Schema {
-    let helpers: Vec<str> = [
-        "py.Want",
-        "py.Parts",
-        "py.Val",
-        "py.internal.want",
-        "py.internal.any",
-        "py.internal.lazily",
-        "py.internal.parts",
-        "py.internal.inner",
-        "py.internal.take",
-        "py.internal.is",
-        "py.internal.refuse",
-        "py.internal.pass_over",
-        "py.internal.val",
-        "py.internal.entry",
-        "py.Hints",
-        "py.Shape",
-        "py.internal.argument_part",
-        "py.internal.result_part",
-        "py.internal.shaped",
+priv fn id_of(name: str) -> std.meta.Def {
+    let all = names()
+    std.meta.Def { id: for i in 0..all.len() { if all[i] == name { break i } } else { 0 } }
+}
+
+priv fn schema(shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>) -> std.meta.Schema {
+    let one = std.meta.Variant { name: "One", fields: [typed("a", CHOICE, []), typed("b", KEPT, [])], attrs: [] }
+    let shapes: Vec<(str, std.meta.DefShape)> = [
+        ("driver.Target", shape.clone()),
+        ("py.Raised", .Struct { linear: false, fields: [] }),
+        ("driver.Fault", .Struct { linear: false, fields: [field("why")] }),
+        ("driver.Odd", .Enum { linear: false, variants: odd() }),
+        ("other.Fault", .Struct { linear: false, fields: [] }),
+        ("driver.Point", .Struct { linear: false, fields: [] }),
+        ("driver.Color", .Enum { linear: false, variants: [] }),
+        ("driver.Holder", .Struct { linear: false, fields: [typed("a", KEPT, [])] }),
+        ("driver.Choice", .Enum { linear: false, variants: [one] }),
     ]
-    let target = named("driver.Data", shape)
-    target.type_args = [TEXT]
-    let defs: Vec<std.meta.DefInfo> = [target]
-    for name in helpers { defs.push(named(name, .Other)) }
+    let defs = [named(name, .Other) for name in names()]
+    for (name, known) in shapes { defs[id_of(name).id] = named(name, known) }
     std.meta.Schema {
         target: std.meta.Def { id: 0 },
         trait_def: std.meta.Def { id: 1 },
         defs,
-        types: [.Str],
-        implemented: [],
-        uses: [std.meta.Def { id } for id in 1..helpers.len() + 1],
+        types: [
+            .Str,
+            .Named { def: id_of("driver.Point"), args: [] },
+            .Named { def: id_of("py.Of"), args: [POINT] },
+            .Named { def: id_of("std.Option"), args: [TEXT] },
+            .Tuple { items: [POINT, POINT] },
+            .Named { def: id_of("py.Kept"), args: [] },
+            .Named { def: id_of("std.Vec"), args: [KEPT] },
+            .Named { def: id_of("std.Map"), args: [TEXT, KEPT] },
+            .Named { def: id_of("driver.Color"), args: [] },
+            .Unit,
+            .Tuple { items: [TEXT, KEPT] },
+            .Array { len: 2, elem: KEPT },
+            .Named { def: id_of("driver.Holder"), args: [] },
+            .Named { def: id_of("driver.Choice"), args: [] },
+            .Named { def: id_of("std.sync.Sink"), args: [TEXT] },
+            .Named { def: id_of("std.sync.Receiver"), args: [TEXT] },
+        ],
+        implemented: [POINT],
+        uses: [std.meta.Def { id } for id in 1..defs.len()],
         def_attrs: [attrs.clone()],
     }
 }
@@ -134,17 +188,17 @@ priv fn default (value: str) -> std.meta.AttrArg {
     std.meta.AttrArg { key: "default", value: .Str { value: value.clone() } }
 }
 
-priv fn operation(name: str, params: Vec<std.meta.ParamSig>, fails: Vec<u64>, attrs: Vec<u64>) -> std.meta.OpSig {
+priv fn operation(name: str, params: Vec<std.meta.ParamSig>, fails: Vec<str>, attrs: Vec<str>) -> std.meta.OpSig {
     std.meta.OpSig {
         sig: std.meta.FnSig {
             name: name.clone(),
             params: params.clone(),
             return_type: TEXT,
-            fails: [std.meta.Def { id } for id in fails],
+            fails: [id_of(name) for name in fails],
             needs: [],
         },
         suspends: false,
-        attrs: [std.meta.Attr { by: std.meta.Def { id }, args: [] } for id in attrs],
+        attrs: [std.meta.Attr { by: id_of(name), args: [] } for name in attrs],
         doc: "Does $name.",
     }
 }
@@ -157,21 +211,22 @@ priv fn awaited(types: Vec<std.meta.Ty>, returns: std.meta.Ty) -> std.meta.OpSig
         p.ty = ty
         params.push(p)
     }
-    let op = operation("a", params, [], [ASYNC])
+    let op = operation("a", params, [], ["py.Async"])
     op.sig.return_type = returns
     op
 }
 
 /// Derive a service with these operations, and print the plan's outcome.
 priv fn derive(what: str, ops: Vec<std.meta.OpSig>) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    show(what, py.derive_module(schema(.Service { ops: ops.clone(), mounts: [], attrs: [], doc: "A service." })))?
+    show(what, py.derive_module(schema(.Service { ops: ops.clone(), mounts: [], attrs: [], doc: "A service." }, [])))?
 }
 
 /// Derive both conversions of a type.
 priv fn convert(what: str, shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>)
     needs { std.sys.Stdio }
     fails { std.sys.IoError } {
-    let s = data(shape, attrs)
+    let s = schema(shape, attrs)
+    s.defs[0].type_args = [TEXT]
     show("$what from Python", py.derive_from(s))?
     show("$what into Python", py.derive_into(s))?
 }
@@ -208,22 +263,22 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     derive(
         "errors",
         [
-            operation("a", [], [FAULT, ODD], []),
-            operation("b", [], [ODD, RAISED], []),
-            operation("c", [], [RAISED], []),
+            operation("a", [], ["driver.Fault", "driver.Odd"], []),
+            operation("b", [], ["driver.Odd", "py.Raised"], []),
+            operation("c", [], ["py.Raised"], []),
         ],
     )?
-    derive("detached", [operation("a", [], [], [DETACH]), operation("b", [], [], [FAULT])])?
+    derive("detached", [operation("a", [], [], ["py.Detach"]), operation("b", [], [], ["driver.Fault"])])?
 
     let rest = parameter("p", [set("args")])
-    rest.ty = TEXTS
+    rest.ty = MANY_KEPT
     let others = parameter("r", [set("kwargs")])
     derive("all others", [operation("a", [rest.clone(), parameter("q", []), others.clone()], [], [])])?
 
-    derive("asynchronous", [awaited([TEXT], TEXT), awaited([], NO_VALUE)])?
-    derive("streams", [awaited([TEXT, IN, OUT, TEXT], NO_VALUE), awaited([IN], TEXT), awaited([OUT], NO_VALUE)])?
+    derive("asynchronous", [awaited([TEXT], TEXT), awaited([], NOTHING)])?
+    derive("streams", [awaited([TEXT, IN, OUT, TEXT], NOTHING), awaited([IN], TEXT), awaited([OUT], NOTHING)])?
     derive("generator with a result", [awaited([OUT], TEXT)])?
-    derive("two generators", [awaited([OUT, OUT], NO_VALUE)])?
+    derive("two generators", [awaited([OUT, OUT], NOTHING)])?
     let kept = awaited([IN], TEXT)
     kept.sig.params[0].convention = .Inout
     derive("changed stream", [kept])?
@@ -234,14 +289,14 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     synchronous.attrs = []
     derive("stream of a synchronous function", [synchronous])?
 
-    show("not a service", py.derive_module(schema(.Other)))?
+    show("not a service", py.derive_module(schema(.Other, [])))?
     let changed = parameter("p", [])
     changed.convention = .Inout
     derive("changed argument", [operation("a", [changed], [], [])])?
     derive("both kinds", [operation("a", [parameter("p", [set("positional_only"), set("keyword_only")])], [], [])])?
     derive("missing default", [operation("a", [parameter("p", [default("1")]), parameter("q", [])], [], [])])?
-    derive("not an error", [operation("a", [], [NOT_AN_ERROR], [])])?
-    derive("same name twice", [operation("a", [], [FAULT, OTHER_FAULT], [])])?
+    derive("not an error", [operation("a", [], ["driver.NotAnError"], [])])?
+    derive("same name twice", [operation("a", [], ["driver.Fault", "other.Fault"], [])])?
     derive("default of args", [operation("a", [parameter("p", [set("args"), default("1")])], [], [])])?
     derive("args after keyword", [operation("a", [parameter("p", [set("keyword_only")]), rest], [], [])])?
     derive("kwargs before another", [operation("a", [others, parameter("p", [])], [], [])])?

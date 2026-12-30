@@ -84,7 +84,7 @@ def _read(package: str, described: str) -> _Extension:
     modules: list[_Scope] = []
     names: dict[str, str] = {}
     scope = enclosing = _Scope(name="", doc="")
-    for kind in iter(partial(next, spec), ""):
+    for kind in _until_empty(spec):
         if kind == "module":
             scope = _Scope(name=next(spec), doc=next(spec))
             modules.append(scope)
