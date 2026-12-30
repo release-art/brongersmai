@@ -6,6 +6,7 @@ import subprocess
 import sys
 import textwrap
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from setuptools import Extension, errors
@@ -34,17 +35,29 @@ class BloodExtension(Extension):
 
     `name` is the module's full Python name. `package` is the folder with the Blood package, relative to `setup.py`.
     `service` is the full name of the service that becomes the module, such as `word_count.Text`, and
-    `submodules` maps the name of each submodule to its service. Each service needs a layer called `Live`.
+    `submodules` maps the name of each submodule to its service. `classes` maps the full name of each type that becomes
+    a class of the module to the service with its methods, or to `None`. A class comes after the one it derives from.
+    Each service needs a layer called `Live`.
     """
 
-    def __init__(self, name: str, package: str, service: str, *, submodules: Mapping[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        package: str,
+        service: str,
+        *,
+        submodules: Mapping[str, str] | None = None,
+        classes: Mapping[str, str | None] | None = None,
+    ) -> None:
         files = sorted(path.as_posix() for path in Path(package).rglob("*") if path.is_file())
         init = f"PyInit_{name.rpartition('.')[2]}"
-        super().__init__(
-            name, sources=[], depends=files, define_macros=[("BRONGERSMAI_INIT", init)], py_limited_api=True
-        )
         self.package = Path(package)
-        self.services = {"": service, **(submodules or {})}
+        self.service = service
+        self.submodules = dict(submodules or {})
+        self.classes = dict(classes or {})
+        units = 1 + len(self.classes) + len(self.submodules)
+        macros: list[tuple[str, str | None]] = [("BRONGERSMAI_INIT", init), ("BRONGERSMAI_UNITS", str(units))]
+        super().__init__(name, sources=[], depends=files, define_macros=macros, py_limited_api=True)
 
 
 class build_ext(_build_ext):  # noqa: N801  setuptools' own name, which the user passes to `cmdclass`
@@ -81,8 +94,15 @@ def write_workspace(folder: Path, ext: BloodExtension) -> None:
     They are copies because Blood refuses packages outside the workspace, and links to them.
     """
     shutil.rmtree(folder, ignore_errors=True)
-    package = ext.services[""].partition(".")[0]
-    layers = ", ".join(f"{service}.Live" for service in ext.services.values())
+    package = ext.service.partition(".")[0]
+    services = [ext.service, *filter(None, ext.classes.values()), *ext.submodules.values()]
+    layers = ", ".join(f"{service}.Live" for service in dict.fromkeys(services))
+    units = [
+        _module(layers, "", ext.service),
+        *(_class(layers, name, service) for name, service in ext.classes.items()),
+        *(_module(layers, name, service) for name, service in ext.submodules.items()),
+    ]
+    cases = f"\n{' ' * 24}".join(f"{number} => {unit.dispatch}" for number, unit in enumerate(units))
     shutil.copytree(_BRIDGE, folder / "py")
     shutil.copytree(ext.package, folder / package)
     shutil.copy(_SHIM, folder)
@@ -108,13 +128,14 @@ def write_workspace(folder: Path, ext: BloodExtension) -> None:
         "glue/glue.blood": f"""\
             namespace glue
 
-            /// Run an operation: the module's number in the high half, the function's in the low half.
+            /// Run an operation: the number of a module or a class in the high half, the function's in the low half.
             @export("brongersmai_dispatch")
             pub fn dispatch(operation: u64, arguments: u64) -> u64 {{
-                provide {{ std.sys.Host, std.tasks.PoolTasks, py.Python, {layers} }} {{
+                provide {{ std.sys.Host, std.tasks.PoolTasks, py.Python }} {{
+                    let function = operation & 0xffff_ffff
                     match operation >> 32 {{
-                        {_cases(ext.services)}
-                        _ => py.internal.spec([{_specs(ext.services)}])
+                        {cases}
+                        _ => py.internal.spec([{", ".join(unit.spec for unit in units)}])
                     }}
                 }}
             }}
@@ -124,16 +145,32 @@ def write_workspace(folder: Path, ext: BloodExtension) -> None:
         (folder / name).write_text(textwrap.dedent(text))
 
 
-def _cases(services: Mapping[str, str]) -> str:
-    cases = (
-        f"{number} => {service}.Py.dispatch(operation & 0xffff_ffff, arguments)"
-        for number, service in enumerate(services.values())
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Unit:
+    """The generated code for a module or a class."""
+
+    dispatch: str
+    spec: str
+
+
+def _with(layers: str, service: str) -> str:
+    """Run a service's operation. The operations of a class itself get no layers, as Python runs them at any time."""
+    return f"provide {{ {layers} }} {{ {service}.Py.dispatch(function, arguments) }}"
+
+
+def _module(layers: str, name: str, service: str) -> _Unit:
+    return _Unit(dispatch=_with(layers, service), spec=f'"module\\0{name}\\0", {service}.Py.spec()')
+
+
+def _class(layers: str, name: str, service: str | None) -> _Unit:
+    own = f"{name}.Py.dispatch(function, arguments)"
+    if service is None:
+        return _Unit(dispatch=own, spec=f'{name}.Py.spec("")')
+    return _Unit(
+        # The number is `FIRST` in `class.blood`.
+        dispatch=f"if function < 0x1000_0000 {{ {_with(layers, service)} }} else {{ {own} }}",
+        spec=f"{name}.Py.spec({service}.Py.spec())",
     )
-    return f"\n{' ' * 24}".join(cases)
-
-
-def _specs(services: Mapping[str, str]) -> str:
-    return ", ".join(f'("{name}", {service}.Py.spec())' for name, service in services.items())
 
 
 def _run_blood(workspace: Path, options: list[str], library: Path) -> None:

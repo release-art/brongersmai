@@ -9,11 +9,13 @@ pub fn py.internal.part<T: FromPy>(mut parts: Vec<Val>, index: u64, place: str) 
         Mismatch.Type(name) => inside(place, .Type(name))?
         Mismatch.Range(name) => inside(place, .Range(name))?
         Mismatch.Value(text) => inside(place, .Value(text))?
+        Mismatch.Borrowed => inside(place, .Borrowed)?
         Mismatch.Inside(deeper, why) => inside(place, .Inside(deeper, why))?
     }
 }
 
 priv fn inside<T>(place: str, move why: Mismatch) -> T fails { Mismatch } {
+    if place.is_empty() { fail why }
     fail Mismatch.Inside(place.clone(), Box.new(move why))
 }
 

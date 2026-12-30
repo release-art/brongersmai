@@ -350,7 +350,7 @@ def test_a_function_can_take_all_other_arguments(objects: ModuleType) -> None:
 
 
 def test_a_loop_with_ten_million_temporaries_holds_steady_memory(objects: ModuleType) -> None:
-    objects.temporaries(100_000)
+    objects.temporaries(1_000_000)  # which also fills the store of freed memory that the address sanitizer keeps
     before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     assert objects.temporaries(10_000_000) == 10_000_000 * 1_499.5 + 0
     unit = 1 if sys.platform == "darwin" else 1024
@@ -455,6 +455,7 @@ def test_objects_that_run_out_of_memory_raise_memory_error(objects: ModuleType, 
     for call in (
         *_calls(objects, SimpleNamespace()),
         lambda: misuse.keep_many(40),
+        lambda: misuse.keep_briefly(None, 40),
         lambda: misuse.kept(number, False),
     ):
         for allocation in range(80):

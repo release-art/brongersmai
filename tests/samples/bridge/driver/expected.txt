@@ -21,3 +21,24 @@ enum from Python: 2 functions
 enum into Python: 1 functions
 neither from Python: refused: : `@derive(py.FromPy)` needs a `struct` or an `enum`
 neither into Python: refused: : `@derive(py.IntoPy)` needs a `struct` or an `enum`
+methods: static: 2 items
+methods: of the class: 2 items
+methods: reading: 2 items
+methods: changing: 2 items
+methods: constructor: 2 items
+methods: constructor with the class: 2 items
+methods: constructor of two values: 2 items
+methods: operators: 2 items
+methods: iterators: 2 items
+methods: properties: 2 items
+methods: another name: 2 items
+methods: property without this: refused: x: the first parameter must be `this`
+methods: constant of something: refused: x: a `py.Constant` can't have parameters
+methods: setter without its name: refused: x: its name must start with `set_`, or say `@py.Methods(name: ..)`
+methods: this of no type: refused: x: `this` must be of the type of the class, or a `py.Of` of it
+methods: changed enum: refused: x: a method can't change an enum: return a new value instead
+methods: not a service: refused: : `@derive(py.Methods)` needs a `service`
+class: struct: 7 items
+class: enum of constants: 7 items
+class: enum with fields: 7 items
+class: neither: refused: : `@derive(py.Class)` needs a `struct` or an `enum`

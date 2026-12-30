@@ -21,6 +21,8 @@ TESTS = (
     "pytest",
     "tests/test_functions.py",
     "tests/test_objects.py",
+    "tests/test_classes.py",
+    "tests/test_guide.py",
     "-o",
     "addopts=",
     "--import-mode=importlib",
@@ -110,5 +112,6 @@ def test_every_line_of_the_bridge_in_blood_runs(
         for path, file in run.files.items():
             if path.parent == (folder / "py").resolve():
                 missed[path.name] = missed.get(path.name, file.missed) & file.missed
-    assert set(missed) == {"containers.blood", "convert.blood", "derive.blood", "module.blood", "object.blood"}
+    without_code = {"package.blood", "python.blood"}
+    assert set(missed) == {path.name for path in (tmp_path / "py").iterdir()} - without_code
     assert not any(missed.values()), {name: sorted(lines) for name, lines in missed.items()}

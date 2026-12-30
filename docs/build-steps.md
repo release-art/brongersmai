@@ -13,7 +13,7 @@ Update this table in each step's pull request. It is how a new session finds its
 | 2. Formatter | In review | [3](https://github.com/release-art/brongersmai/pull/3) |
 | 3. Functions (Phase 1) | In review | [4](https://github.com/release-art/brongersmai/pull/4) |
 | 4. Python objects (Phase 2) | In review | [5](https://github.com/release-art/brongersmai/pull/5) |
-| 5. Classes (Phase 3) | Not started | |
+| 5. Classes (Phase 3) | In review | [6](https://github.com/release-art/brongersmai/pull/6) |
 | 6. Distribution (Phase 4) | Not started | |
 
 Phase 5 is on demand and isn't part of this run. After step 6, report and stop.
@@ -45,7 +45,7 @@ A gate exists before the code it checks. From the step that adds it, each runs i
 | `blood-style` format, and `pdm run autoformat` applies it | Blood | Step 2 |
 | `-Wall -Wextra -Werror`, `llvm-cov` at 100% of lines and branches, address and undefined-behaviour sanitizers | C | Step 3 |
 
-- `docs/spike/` is outside the gates. So are test samples that break a rule on purpose; list those by name.
+- Test samples that break a rule on purpose are outside the gates; list those by name.
 - Running the tools on themselves and on each other's code is part of the gate.
 
 ## Decided already
@@ -58,8 +58,8 @@ Don't stop for these.
 - **Speed is measured, not gated.** Record the PLAN.md timings again after steps 3 and 5. Try the cached-key API in
   step 5.
 - **Coverage of code that runs in the compiler:** a derive is an ordinary function. Call it from a small program
-  built with `--dev --symbols`, passing a `Schema` made by hand, and run that under `blood-cov`. Proven in
-  [`docs/spike/probes`](spike/README.md). `blood test` can't do this: it has no `--symbols`.
+  built with `--dev --symbols`, passing a `Schema` made by hand, and run that under `blood-cov`, as
+  [the bridge's tests](../tests/samples/bridge/driver) do. `blood test` can't do this: it has no `--symbols`.
 - **New dependencies** are fine if the step needs them and the licence is MIT, BSD or Apache-2.0. Development tools
   belong in the `dev` group.
 - **Nothing goes to Blood's developers until the bindings are open source.** Put each bug or request in
@@ -125,7 +125,7 @@ About 1,500 lines: modules, signatures, scalars, strings, bytes, `Option`, error
 goes in `src/brongersmai/`: Blood sources, the shim and the setuptools `build_ext`.
 
 - Put the C gates in first, on the first lines of the shim.
-- Start from [the prototype](spike/README.md), which skips what real code can't: fixed-size buffers, unchecked
+- Start from the prototype (in the history as `docs/spike`), which skips what real code can't: fixed-size buffers, unchecked
   allocations, overflow in `bpy_as_i64`, and errors raised while a call is in progress.
 - Failed allocations need fault injection to reach 100%.
 - Test at least: arguments by position and keyword, defaults, every error message, trap in a plain, nested and
@@ -150,7 +150,7 @@ cyclic GC, weak references, `__dict__`, subclassing.
 - One `SlotMap` per class, as in the prototype. Re-entry raises "already borrowed".
 - Test 200,000 live instances, reference cycles, and an instance dropped during a call on itself.
 
-*Done when* PyO3's guide examples for classes have working equivalents in our tests, and `docs/spike/` is deleted.
+*Done when* PyO3's guide examples for classes have working equivalents in our tests, and the prototype in `docs/spike` is deleted.
 
 ### 6. Distribution (Phase 4)
 

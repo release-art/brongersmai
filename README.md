@@ -1,7 +1,7 @@
 # brongersmai
 
-Write Python extension modules in [Blood](https://github.com/anomalyco/blood). Functions and Python objects work; classes
-and ready-made wheels are still to come. [PLAN.md](PLAN.md) says what is planned, and why it is built this way.
+Write Python extension modules in [Blood](https://github.com/anomalyco/blood). Functions, Python
+objects and classes work; ready-made wheels are still to come. [PLAN.md](PLAN.md) says what is planned, and why it is built this way.
 
 Works on macOS arm64 and Linux with Python 3.11 or later and Blood 0.0.26.
 
@@ -91,6 +91,51 @@ fn total(prices: py.Object) -> f64 fails { py.Raised } {
 - **Lifetime.** Objects are released when the call from Python returns. In a long loop, `py.frame { => .. }` releases
   those made inside it. `keep` makes an object outlive the call, until you `release` it. Using an object too late is a
   `ReferenceError`, never a crash.
+
+### Classes
+
+`@derive(py.Class)` makes a struct or an enum a Python class. Its methods are in a service with `@derive(py.Methods)`, and
+`setup.py` lists both: `BloodExtension(..., classes={"shop.Basket": "shop.BasketMethods"})`.
+
+```blood
+@derive(py.Class)
+pub struct Basket {
+    @py.Class(get: true, set: true)
+    pub owner: str,
+    pub prices: Vec<f64>,
+}
+
+@derive(py.Methods)
+pub service BasketMethods {
+    fn __new__(owner: str) -> Basket
+    fn add(mut this: Basket, price: f64)
+    @py.Getter
+    fn total(this: Basket) -> f64
+    fn __len__(this: Basket) -> u64
+}
+```
+
+- **The first parameter decides.** `this` makes a method, and `mut this` one that changes the value. `class` makes a class
+  method. Anything else is a static method.
+- **Attributes.** `get` and `set` on a field, `@py.Getter`, `@py.Setter` and `@py.Deleter` on a method (its name without
+  `set_` or `delete_`), or `@py.Constant` for one of the class.
+- **Operators and protocols** have Python's own names: `__add__`, `__eq__`, `__iter__`, `__enter__` and so on. `__next__`
+  can return an `Option`, where `None` ends the loop.
+- **Settings.** `@py.Class(..)` on the type takes `name`, `base`, `dict: true` for any attribute, and `weakref: true`.
+- **Subclassing.** `base` is a class of the module or a built-in one, such as `"dict"`. If the base is yours too, `__new__`
+  returns a tuple with a value for each: `(Dog { .. }, Animal { .. })`. Python code can derive from your classes.
+- **Enums.** Variants are attributes of the class. If any has fields, each is a subclass whose constructor takes them, and
+  `match` works.
+- **Copies.** A parameter of your type gets a copy of the value, and a result becomes a new instance. `py.Of<Basket>` is
+  the instance itself, with `value`, `update` and `object`.
+- **Python objects in a value** are `py.Kept`, from `keep`. The garbage collector sees them, and nobody has to release them.
+  A struct or enum of yours that has one, and is only a part of a class, needs an `impl py.Holds` that lists them: without
+  it, the build fails.
+- **Errors** of methods take their base from `@py.Methods(base: "ValueError")`. An error that a module's functions raise
+  too needs the same `base` in `@py.Module(..)`, or the import fails.
+- **One use at a time.** While a method runs, its instance's value is out on loan. Using the same instance from Python code
+  that the method calls raises `RuntimeError: already borrowed`, even if both only read. A `BloodTrap` in a method leaves the
+  instance that way for good.
 
 ## Tools for Blood
 

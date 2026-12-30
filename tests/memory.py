@@ -34,7 +34,7 @@ def fails_without_memory(run: Callable[[], object], allocation: int) -> bool:
     trace = sys.gettrace()
     sys.settrace(None)
     # Python uses the memory of small objects again without asking for it, so leave it none of those.
-    held = [[2**40 + i, (i, i), [i], {i: i}] for i in range(300)]
+    held = [[2**40 + i, 2**20 + i, (i, i), [i], {i: i}] for i in range(300)]
     testcapi.set_nomemory(allocation, allocation + 1)
     try:
         run()
@@ -51,6 +51,7 @@ def fails_without_memory(run: Callable[[], object], allocation: int) -> bool:
 def check_that_nothing_is_kept(run: Callable[[int], None], values: Sequence[object]) -> None:
     """Run something many times, and check that memory and the values' reference counts stay the same."""
     run(100)
+    gc.collect()
     before = [sys.getrefcount(value) for value in values]
     nones = sys.getrefcount(None)
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss

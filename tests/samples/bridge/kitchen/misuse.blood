@@ -11,6 +11,7 @@ pub service Misuse {
     fn use_undefined() fails { py.Raised }
     fn copy_wrongly(text: str, number: i64) -> std.bytes.Bytes
     fn refuse_wrongly() fails { py.Raised }
+    fn hold_for(o: py.Object) fails { py.Raised }
     fn raise_undefined() fails { py.Raised }
     fn fail_twice() fails { py.Raised }
     fn recover() -> bool
@@ -19,6 +20,7 @@ pub service Misuse {
     fn keep(o: py.Object) -> u64 fails { py.Raised }
     fn kept(number: u64, last: bool) fails { py.Raised }
     fn keep_many(count: u64) fails { py.Raised }
+    fn keep_briefly(o: py.Object, count: u64) fails { py.Raised }
     fn call_raw(o: py.Object, arguments: py.Object, keywords: py.Object) fails { py.Raised }
     fn item_raw(items: py.Object, index: u64) fails { py.Raised }
     fn freeze_raw(o: py.Object) fails { py.Raised }
@@ -73,7 +75,7 @@ pub layer Misuse.Live: Misuse needs { py.Python } {
         std.bytes.Bytes.from_vec(move out)
     }
     fn refuse_wrongly() fails { py.Raised } {
-        py.Python.refuse(py.Python.none(), 0, std.bytes.of_str("int"))
+        py.Python.refuse(py.Python.none(), 5, std.bytes.of_str("int"))
         fail py.Raised {}
     }
     fn raise_undefined() fails { py.Raised } {
@@ -96,14 +98,23 @@ pub layer Misuse.Live: Misuse needs { py.Python } {
     fn fail_silently() fails { py.Raised } { fail py.Raised {} }
     fn keep(o: py.Object) -> u64 fails { py.Raised } {
         let _ = o.is_none()
-        let number = py.Python.keep(first_argument(1))
+        let number = py.Python.keep(first_argument(1), 0)
         if number == 0 { fail py.Raised {} }
         number
     }
     fn kept(number: u64, last: bool) fails { py.Raised } {
         if py.Python.kept(number, if last { 1 } else { 0 }) == 0 { fail py.Raised {} }
     }
+    fn hold_for(o: py.Object) fails { py.Raised } {
+        let _ = o
+        if py.Python.hold(first_argument(1), std.bytes.of_str("kitchen.Counter"), []) == 0 { fail py.Raised {} }
+    }
     fn keep_many(count: u64) fails { py.Raised } { keep_nested(count)? }
+    fn keep_briefly(o: py.Object, count: u64) fails { py.Raised } {
+        let _ = o
+        let first = first_argument(2)
+        for _ in 0..count { if py.Python.keep(first, 1) == 0 { fail py.Raised {} } }
+    }
     fn call_raw(o: py.Object, arguments: py.Object, keywords: py.Object) fails { py.Raised } {
         let _ = (o, arguments, keywords)
         let first = first_argument(3)
@@ -181,6 +192,7 @@ priv fn first_argument(count: u64) -> u64 needs { py.Python } { py.Python.none()
 priv fn touch_everything() -> bool needs { py.Python } {
     let word: u64 = 0
     let kind = py.Python.load(1, mut word)
+    let class = std.bytes.of_str("kitchen.Counter")
     let handles = [
         py.Python.none(),
         py.Python.bool(1),
@@ -195,9 +207,12 @@ priv fn touch_everything() -> bool needs { py.Python } {
         py.Python.attribute(1, std.bytes.of_str("name")),
         py.Python.at(1, 1),
         py.Python.call(1, 1, 0),
-        py.Python.keep(1),
+        py.Python.keep(1, 0),
         py.Python.kept(1, 1),
         py.Python.caught(),
+        py.Python.table(class),
+        py.Python.instance(class, 0),
+        py.Python.constant(class, 0),
     ]
     let out: Vec<u8> = [0]
     py.Python.copy(1, mut out)
@@ -205,6 +220,8 @@ priv fn touch_everything() -> bool needs { py.Python } {
     py.Python.raise(0, std.bytes.of_str("message"))
     py.Python.release(1)
     py.Python.throw(1)
+    py.Python.discard(class, 0)
+    py.Python.stop(0)
     let item: u64 = 0
     let count: u64 = 0
     let done = py.Python.is_none(1)
@@ -215,6 +232,10 @@ priv fn touch_everything() -> bool needs { py.Python } {
         + py.Python.set_at(1, 1, 1)
         + py.Python.next(1, mut item)
         + py.Python.forget()
+        + py.Python.value(1, class, mut item, mut count)
+        + py.Python.give(1, class, 0)
+        + py.Python.adopt(1, class, 0)
+        + py.Python.hold(1, class, [])
     py.Python.detach()
     py.Python.attach()
     for handle in handles { if handle != 0 { break true } } else { kind + done != 0 }

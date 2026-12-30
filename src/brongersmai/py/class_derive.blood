@@ -1,0 +1,398 @@
+/// The derive of [[Class]].
+namespace py
+
+@budget(max_steps: 5000000)
+pub fn derive_class(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { class_plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+/// The operations of a class beside those in its `service`, and what the spec says about them.
+priv struct Members {
+    arms: Vec<std.meta.MatchArm>,
+    fields: str,
+    variants: str,
+}
+
+priv fn class_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_generic(s, "py.Class")?
+    let info = std.meta.def_info(s, s.target)
+    let attrs = std.meta.def_attrs(s, s.target)
+    let name = std.meta.attr_str(attrs, "name", info.name)?
+    let b = std.meta.builder(s)
+    let self_t = std.meta.push_ty(mut b, .Named { def: s.target, args: [] })
+    let v = std.meta.param(mut b, 0)
+    let members = Members { arms: [], fields: "", variants: "" }
+    let copied = std.meta.declared_use(s, "py.internal.copied")?
+    let instance = std.meta.declared_use(s, "py.internal.instance")?
+    let (into_val, kept) = match info.shape {
+        .Struct { fields, .. } => {
+            for f in fields { struct_field(mut b, s, self_t, f, mut members)? }
+            let held: Vec<std.meta.Expr> = []
+            for f in fields {
+                let field: std.meta.Expr = quote { $v.$(f.name) }
+                hold_field(mut b, s, f, field, mut held)?
+            }
+            let zero = std.meta.u64_lit(mut b, 0)
+            (fresh(mut b, s, self_t, zero)?, joined(mut b, s, held)?)
+        }
+        .Enum { variants, .. } => {
+            let plain = std.meta.has_unit_variants(variants, [w.name.clone() for w in variants])
+            if plain { enum_repr(mut b, s, self_t, name, variants, mut members)? }
+            let numbers: Vec<std.meta.MatchArm> = []
+            let holds: Vec<std.meta.MatchArm> = []
+            for i in 0..variants.len() {
+                let w = variants[i]
+                if plain {
+                    constant(mut b, s, self_t, w, mut members)?
+                } else {
+                    subclass(mut b, s, self_t, w, mut members)?
+                }
+                let unbound = std.meta.push_pat(
+                    mut b,
+                    .Variant { ty: s.target, variant: w.name.clone(), fields: ignored(mut b, w.fields) },
+                )
+                let number = std.meta.u64_lit(mut b, i)
+                numbers.push(std.meta.arm(mut b, unbound, number))
+                let held: Vec<std.meta.Expr> = []
+                for f in w.fields {
+                    let field = std.meta.local(mut b, "py_e_${f.name}")
+                    hold_field(mut b, s, f, field, mut held)?
+                }
+                let bound = std.meta.push_pat(
+                    mut b,
+                    .Variant { ty: s.target, variant: w.name.clone(), fields: bindings(mut b, w.fields) },
+                )
+                let all = joined(mut b, s, held)?
+                holds.push(std.meta.arm(mut b, bound, all))
+            }
+            let number = std.meta.match_expr(mut b, v, numbers)
+            let into = if plain {
+                let constant = std.meta.declared_use(s, "py.internal.constant")?
+                quote { $constant::<$self_t>($number) }
+            } else {
+                fresh(mut b, s, self_t, number)?
+            }
+            (into, std.meta.match_expr(mut b, v, holds))
+        }
+        _ => fail refusal("", "`@derive(py.Class)` needs a `struct` or an `enum`")
+    }
+    std.meta.check_target_non_linear(s)?
+
+    let head = ""
+    put(
+        mut head,
+        [
+            "class",
+            info.path.clone(),
+            name.clone(),
+            info.doc.trim(),
+            std.meta.attr_str(attrs, "base", "object")?,
+        ],
+    )
+    if std.meta.attr_bool(attrs, "dict")? { put(mut head, ["__dict__"]) }
+    if std.meta.attr_bool(attrs, "weakref")? { put(mut head, ["__weakref__"]) }
+    put(mut head, [""])
+    let Members { arms, fields, variants } = members
+    let class_spec = std.meta.declared_use(s, "py.internal.class_spec")?
+    let class_e = std.meta.str_lit(mut b, "$head$fields")
+    let methods_e = std.meta.param(mut b, 0)
+    let variants_e = std.meta.str_lit(mut b, variants)
+    let spec: std.meta.Expr = quote { $class_spec($class_e, $methods_e, $variants_e) }
+    let str_t = std.meta.push_ty(mut b, .Str)
+
+    let table = std.meta.declared_use(s, "py.internal.table")?
+    let operation_e = std.meta.param(mut b, 0)
+    let arguments_e = std.meta.param(mut b, 1)
+    let otherwise: std.meta.Expr = quote { $table::<$self_t>($operation_e, $arguments_e) }
+    let items = entry_points(mut b, s, info.name, [], arms, otherwise, spec, [parameter("methods", str_t)])?
+
+    let path_e = std.meta.str_lit(mut b, info.path)
+    let name_e = std.meta.str_lit(mut b, name)
+    let key_def = std.meta.emitted_def(items.len())
+    items.push(table_key(mut b, s, info.name, self_t)?)
+    let key_e = std.meta.push_expr(mut b, .Def { target: key_def, type_args: [] })
+    items.push(trait_impl(s.trait_def, self_t, [("path", path_e), ("name", name_e), ("table_key", key_e)]))
+    items.push(trait_impl(std.meta.declared_use(s, "py.Holds")?, self_t, [("kept", kept)]))
+    let from_val: std.meta.Expr = quote { $copied::<$self_t>($v)? }
+    let want: std.meta.Expr = quote { $instance::<$self_t>() }
+    items.push(trait_impl(std.meta.declared_use(s, "py.FromPy")?, self_t, [("from_val", from_val), ("want", want)]))
+    items.push(trait_impl(std.meta.declared_use(s, "py.IntoPy")?, self_t, [("into_val", into_val)]))
+    std.meta.items(b, items)
+}
+
+/// `const {T}_PY_KEY`, which opens the class's table. Computing it takes longer than using it.
+priv fn table_key(mut b: std.meta.Builder, s: std.meta.Schema, name: str, self_t: std.meta.Ty) -> std.meta.Item
+    fails { std.meta.Refused } {
+    let cell_t = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "std.Option")?, args: [self_t] })
+    let table_t = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "std.SlotMap")?, args: [cell_t] })
+    let key_t = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "std.hot.BoxKey")?, args: [table_t] })
+    let make = std.meta.declared_use(s, "std.hot.box_key")?
+    .Const { name: "${name}_PY_KEY", ty: key_t, value: quote { $make::<$table_t>() } }
+}
+
+priv fn trait_impl(trait_def: std.meta.Def, self_type: std.meta.Ty, fns: Vec<(str, std.meta.Expr)>) -> std.meta.Item {
+    .Impl {
+        trait_def,
+        self_type,
+        fns: [std.meta.ImplFn { name: name.clone(), overflow: .Default, body } for (name, body) in fns],
+    }
+}
+
+/// `py.internal.fresh<T>(variant, move v)`
+priv fn fresh(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    self_t: std.meta.Ty,
+    variant: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let fresh = std.meta.declared_use(s, "py.internal.fresh")?
+    let v = std.meta.param(mut b, 0)
+    let u64_t = std.meta.u64_ty(mut b)
+    let number = std.meta.local(mut b, "py_n")
+    let made: std.meta.Expr = quote { $fresh::<$self_t>($number, move $v) }
+    std.meta.let_expr(mut b, "py_n", u64_t, variant, made)
+}
+
+/// Add the objects in a field to `held`, if its type can hold any.
+priv fn hold_field(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    f: std.meta.Field,
+    value: std.meta.Expr,
+    mut held: Vec<std.meta.Expr>,
+) fails { std.meta.Refused } {
+    let seen: Vec<u64> = []
+    if !holds(s, f.ty, mut seen) { return }
+    let kept = std.meta.declared_use(s, "py.internal.held")?
+    held.push(quote { $kept::<$(f.ty)>($value) })
+}
+
+/// Whether a type is a [[Kept]] or a [[Class]], or has one in it. If its [[Holds]] is missing, the compiler says so.
+priv fn holds(s: std.meta.Schema, ty: std.meta.Ty, mut seen: Vec<u64>) -> bool {
+    if std.meta.has_impl(s, ty) { return true }
+    if seen.contains(ty.id) { return false }
+    seen.push(ty.id)
+    let parts: Vec<std.meta.Ty> = match std.meta.ty_node(s, ty) {
+        .Named { def, args } => {
+            let info = std.meta.def_info(s, def)
+            if info.path == "py.Kept" { return true }
+            let all = args.clone()
+            match info.shape {
+                .Struct { fields, .. } => for f in fields { all.push(f.ty) }
+                .Enum { variants, .. } => for w in variants { for f in w.fields { all.push(f.ty) } }
+                _ => ()
+            }
+            all
+        }
+        .Tuple { items } => items.clone()
+        .Array { elem, .. } => [elem]
+        _ => []
+    }
+    for part in parts { if holds(s, part, mut seen) { break true } } else { false }
+}
+
+priv fn joined(mut b: std.meta.Builder, s: std.meta.Schema, held: Vec<std.meta.Expr>) -> std.meta.Expr
+    fails { std.meta.Refused } {
+    let join = std.meta.declared_use(s, "py.internal.join")?
+    quote { $join([..$held]) }
+}
+
+priv fn ignored(mut b: std.meta.Builder, fields: Vec<std.meta.Field>) -> Vec<std.meta.PatField> {
+    [std.meta.PatField { name: f.name.clone(), pat: std.meta.wild_pat(mut b) } for f in fields]
+}
+
+/// Add an operation, and return its number for the spec.
+priv fn add(mut b: std.meta.Builder, mut members: Members, body: std.meta.Expr) -> str {
+    let number = FIRST + members.arms.len()
+    members.arms.push(numbered_arm(mut b, number, body))
+    "$number"
+}
+
+/// Add an operation that runs `body` with the instance's value in the local `py_a_0`.
+priv fn add_with_value(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    self_t: std.meta.Ty,
+    steps: Vec<std.meta.Step>,
+    changed: bool,
+    body: std.meta.Expr,
+    mut members: Members,
+) -> str fails { std.meta.Refused } {
+    let all: Vec<std.meta.Step> = [find_value(mut b, s, self_t)?]
+    all.append_cloned(steps)
+    all.push(take_value(mut b, s, self_t)?)
+    let last = then_put_back(mut b, s, self_t, changed, body)?
+    let whole = std.meta.seq(mut b, all, last)
+    let caught = catching(mut b, s, whole)?
+    add(mut b, mut members, caught)
+}
+
+/// `try { body } catch { py.Raised {} => 0 }`
+priv fn catching(mut b: std.meta.Builder, s: std.meta.Schema, body: std.meta.Expr) -> std.meta.Expr
+    fails { std.meta.Refused } {
+    let arm = raised_arm(mut b, std.meta.declared_use(s, "py.Raised")?)
+    std.meta.push_expr(mut b, .Try { body, arms: [arm], pass_on: false })
+}
+
+/// The attribute for a struct's field.
+priv fn struct_field(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    self_t: std.meta.Ty,
+    f: std.meta.Field,
+    mut members: Members,
+) fails { std.meta.Refused } {
+    let name = python_name(f)?
+    let ret = std.meta.declared_use(s, "py.internal.ret")?
+    let this = std.meta.local(mut b, "py_a_0")
+    let place: std.meta.Expr = quote { $this.$(f.name) }
+    if std.meta.attr_bool(f.attrs, "get")? {
+        let copy = std.meta.copy_expr(mut b, place)
+        let body: std.meta.Expr = quote { $ret::<$(f.ty)>($copy) }
+        let number = add_with_value(mut b, s, self_t, [], false, body, mut members)?
+        put(mut members.fields, ["getter", number, name.clone(), f.doc.trim(), "self", "", "/", ""])
+    }
+    if std.meta.attr_bool(f.attrs, "set")? {
+        let arg = std.meta.declared_use(s, "py.internal.arg")?
+        let first = std.meta.param(mut b, 1)
+        let value: std.meta.Expr = quote { $arg::<$(f.ty)>($first + 1u64)? }
+        let to = std.meta.local(mut b, "py_to")
+        let assign: std.meta.Expr = quote { $place = move $to }
+        let unit_t = std.meta.push_ty(mut b, .Unit)
+        let unit = std.meta.unit(mut b)
+        let done: std.meta.Expr = quote { $ret::<$unit_t>($unit) }
+        let body = std.meta.block_tail(mut b, [assign], done)
+        let steps: Vec<std.meta.Step> = [.Let { name: "py_to", ty: f.ty, value }]
+        let number = add_with_value(mut b, s, self_t, steps, true, body, mut members)?
+        put(mut members.fields, ["setter", number, name.clone(), f.doc.trim(), "self", "", name, "", "/", ""])
+    }
+}
+
+/// A variant's name in Python.
+priv fn variant_name(w: std.meta.Variant) -> str fails { std.meta.Refused } {
+    std.meta.attr_str(w.attrs, "name", w.name)?
+}
+
+/// `__repr__` for an enum without fields. Its `service` can have another.
+priv fn enum_repr(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    self_t: std.meta.Ty,
+    name: str,
+    variants: Vec<std.meta.Variant>,
+    mut members: Members,
+) fails { std.meta.Refused } {
+    let arms: Vec<std.meta.MatchArm> = []
+    for w in variants {
+        let pattern = std.meta.push_pat(mut b, .Variant { ty: s.target, variant: w.name.clone(), fields: [] })
+        let text = std.meta.str_lit(mut b, "$name.${variant_name(w)?}")
+        arms.push(std.meta.arm(mut b, pattern, text))
+    }
+    let this = std.meta.local(mut b, "py_a_0")
+    let text = std.meta.match_expr(mut b, this, arms)
+    let ret = std.meta.declared_use(s, "py.internal.ret")?
+    let str_t = std.meta.push_ty(mut b, .Str)
+    let body: std.meta.Expr = quote { $ret::<$str_t>($text) }
+    let number = add_with_value(mut b, s, self_t, [], false, body, mut members)?
+    put(mut members.fields, ["method", number, "__repr__", "__repr__(self, /)\n--\n\n", "self", "", "/", ""])
+}
+
+/// The constant for a variant, in an enum without fields.
+priv fn constant(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    self_t: std.meta.Ty,
+    w: std.meta.Variant,
+    mut members: Members,
+) fails { std.meta.Refused } {
+    let made = std.meta.enum_unit(mut b, s.target, w.name)
+    let body = filling(mut b, s, self_t, [], made)?
+    let number = add(mut b, mut members, body)
+    put(mut members.fields, ["unit", number, variant_name(w)?, "", ""])
+}
+
+/// Run `steps`, and give the new instance, which comes after as many arguments, the value `made`.
+priv fn filling(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    self_t: std.meta.Ty,
+    steps: Vec<std.meta.Step>,
+    made: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let fill = std.meta.declared_use(s, "py.internal.fill")?
+    let first = std.meta.param(mut b, 1)
+    let index = std.meta.u64_lit(mut b, steps.len())
+    let instance: std.meta.Expr = quote { $first + $index }
+    let filled: std.meta.Expr = quote { $fill::<$self_t>($instance, $made)? }
+    let last = std.meta.block_tail(mut b, [filled], instance)
+    let body = std.meta.seq(mut b, steps, last)
+    catching(mut b, s, body)?
+}
+
+/// The subclass for a variant, in an enum with fields.
+priv fn subclass(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    self_t: std.meta.Ty,
+    w: std.meta.Variant,
+    mut members: Members,
+) fails { std.meta.Refused } {
+    let positional = std.meta.is_positional(w.fields)
+    let names: Vec<str> = []
+    for f in w.fields { names.push(if positional { "_${f.name}" } else { python_name(f)? }) }
+    put(mut members.variants, ["variant", variant_name(w)?, w.doc.trim()])
+    put(mut members.variants, names)
+    put(mut members.variants, [""])
+
+    let arg = std.meta.declared_use(s, "py.internal.arg")?
+    let ret = std.meta.declared_use(s, "py.internal.ret")?
+    let first = std.meta.param(mut b, 1)
+    let steps: Vec<std.meta.Step> = []
+    for i in 0..w.fields.len() {
+        let f = w.fields[i]
+        let index = std.meta.u64_lit(mut b, i)
+        let value: std.meta.Expr = quote { $arg::<$(f.ty)>($first + $index)? }
+        steps.push(.Let { name: "py_e_${f.name}", ty: f.ty, value })
+    }
+    let made = variant_of(mut b, s.target, w)
+    let body = filling(mut b, s, self_t, steps, made)?
+    let number = add(mut b, mut members, body)
+    let params: Vec<std.meta.ParamSig> = []
+    for i in 0..names.len() {
+        let param = parameter(names[i], w.fields[i].ty)
+        param.attrs = w.fields[i].attrs.clone()
+        params.push(param)
+    }
+    let Signature { text, spec } = signature("def", params)?
+    put(mut members.variants, ["new", number, "__new__", "__new__($text)\n--\n\n"])
+    members.variants.push(spec)
+
+    let this = std.meta.local(mut b, "py_a_0")
+    for i in 0..w.fields.len() {
+        let f = w.fields[i]
+        let pattern = std.meta.push_pat(
+            mut b,
+            .Variant { ty: s.target, variant: w.name.clone(), fields: bindings(mut b, w.fields) },
+        )
+        let field = std.meta.local(mut b, "py_e_${f.name}")
+        let copy = std.meta.copy_expr(mut b, field)
+        let found: std.meta.Expr = quote { $ret::<$(f.ty)>($copy) }
+        // Only `__new__` of another variant's class can make an instance of this one with that variant's value.
+        let unit_t = std.meta.push_ty(mut b, .Unit)
+        let unit = std.meta.unit(mut b)
+        let missing: std.meta.Expr = quote { $ret::<$unit_t>($unit) }
+        let wild = std.meta.wild_pat(mut b)
+        let arms: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, pattern, found), std.meta.arm(mut b, wild, missing)]
+        let matched = std.meta.match_expr(mut b, this, arms)
+        let getter = add_with_value(mut b, s, self_t, [], false, matched, mut members)?
+        put(mut members.variants, ["getter", getter, names[i].clone(), f.doc.trim(), "self", "", "/", ""])
+    }
+}
+
+/// A variant with the values of its fields in the locals that [[bindings]] names.
+priv fn variant_of(mut b: std.meta.Builder, ty: std.meta.Def, w: std.meta.Variant) -> std.meta.Expr {
+    let fields = values(mut b, w.fields)
+    if std.meta.is_positional(w.fields) { return std.meta.positional_variant(mut b, ty, w.name, fields) }
+    if w.fields.is_empty() { return std.meta.enum_unit(mut b, ty, w.name) }
+    std.meta.push_expr(mut b, .EnumInit { ty, type_args: [], variant: w.name.clone(), fields })
+}

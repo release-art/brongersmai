@@ -1,6 +1,6 @@
 #!/bin/bash
 # bin/lint-blood.sh   check all our Blood code with `blood lint` and tools/blood-style: names and format.
-# Not docs/spike, nor the samples in tools/blood-style/tests, which break the rules on purpose.
+# Not the samples in tools/blood-style/tests, which break the rules on purpose.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

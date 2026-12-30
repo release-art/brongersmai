@@ -1,0 +1,483 @@
+/// Classes.
+namespace kitchen
+
+/// Counts things.
+@derive(py.Class)
+@py.Class(dict: true, weakref: true)
+pub struct Counter {
+    /// How many so far.
+    @py.Class(get: true, set: true)
+    pub count: i64,
+    @py.Class(get: true, name: "label")
+    pub name: str,
+}
+
+@derive(py.Methods)
+pub service CounterMethods {
+    /// Start at `count`.
+    fn __new__(
+        @py.Methods(default: "0") count: i64,
+        @py.Methods(default: "'things'") name: str,
+    ) -> Counter fails { Negative }
+    /// Add to it.
+    fn add(mut this: Counter, @py.Methods(default: "1") by: i64) -> i64 fails { Negative }
+    /// Twice the count.
+    @py.Getter
+    fn double(this: Counter) -> i64
+    @py.Setter
+    fn set_double(mut this: Counter, value: i64)
+    @py.Deleter
+    fn delete_double(mut this: Counter)
+    /// One that starts at ten.
+    fn ten(class: py.Object) -> py.Object fails { py.Raised }
+    fn sum(counters: Vec<Counter>) -> Counter
+    @py.Constant @py.Methods(name: "LIMIT")
+    fn limit() -> i64
+    fn first(counter: Counter) -> i64
+    fn __repr__(this: Counter) -> str
+    fn call_back(this: Counter, callback: py.Object) -> py.Object fails { py.Raised }
+}
+
+@derive(Copy, Show)
+pub struct Negative { pub count: i64 }
+
+pub layer CounterMethods.Live: CounterMethods needs { py.Python } {
+    fn __new__(count: i64, name: str) -> Counter fails { Negative } {
+        if count < 0 { fail Negative { count } }
+        Counter { count, name: name.clone() }
+    }
+    fn add(mut this: Counter, by: i64) -> i64 fails { Negative } {
+        this.count = this.count + by
+        if this.count < 0 { fail Negative { count: this.count } }
+        this.count
+    }
+    fn double(this: Counter) -> i64 { this.count * 2 }
+    fn set_double(mut this: Counter, value: i64) { this.count = value / 2 }
+    fn delete_double(mut this: Counter) { this.count = 0 }
+    fn ten(class: py.Object) -> py.Object fails { py.Raised } { class.call((10i64,))? }
+    fn sum(counters: Vec<Counter>) -> Counter {
+        let count: i64 = 0
+        for c in counters { count = count + c.count }
+        Counter { count, name: "sum" }
+    }
+    fn first(counter: Counter) -> i64 { counter.count }
+    fn limit() -> i64 { 1000 }
+    fn __repr__(this: Counter) -> str { "Counter(${this.count}, '${this.name}')" }
+    fn call_back(this: Counter, callback: py.Object) -> py.Object fails { py.Raised } {
+        callback.call((this.count,))?
+    }
+}
+
+@derive(Copy, py.Class)
+pub struct Number { @py.Class(get: true) pub value: i64 }
+
+@derive(py.Methods)
+pub service NumberMethods {
+    fn __new__(value: i64) -> Number
+    fn __add__(this: Number, other: Number) -> Number
+    fn __radd__(this: Number, other: i64) -> Number
+    fn __iadd__(mut this: Number, other: Number)
+    fn __sub__(this: Number, other: py.Object) -> Number fails { py.Raised }
+    fn lend(this: Number, callback: py.Object) fails { py.Raised }
+    fn __eq__(this: Number, other: Number) -> bool
+    fn __hash__(this: Number) -> i64
+}
+
+pub layer NumberMethods.Live: NumberMethods needs { py.Python } {
+    fn __new__(value: i64) -> Number { Number { value } }
+    fn __add__(this: Number, other: Number) -> Number { Number { value: this.value + other.value } }
+    fn __radd__(this: Number, other: i64) -> Number { Number { value: this.value + other } }
+    fn __iadd__(mut this: Number, other: Number) { this.value = this.value + other.value }
+    fn __sub__(this: Number, other: py.Object) -> Number fails { py.Raised } {
+        let by: i64 = try { other.to()? } catch { py.Raised {} => fail py.error("ValueError", "not a number") }
+        Number { value: this.value - by }
+    }
+    fn lend(this: Number, callback: py.Object) fails { py.Raised } { let _ = callback.call(())? }
+    fn __eq__(this: Number, other: Number) -> bool { this.value == other.value }
+    fn __hash__(this: Number) -> i64 { this.value }
+}
+
+/// A colour.
+@derive(Copy, py.Class)
+pub enum Color {
+    Red,
+    @py.Class(name: "GREEN")
+    Green,
+}
+
+@derive(Copy, py.Class)
+pub enum Figure {
+    /// Round.
+    Circle { radius: f64 },
+    Rectangle(f64, f64),
+    Nothing,
+}
+
+@derive(py.Methods)
+pub service FigureMethods {
+    fn area(this: Figure) -> f64
+    fn unit() -> Figure
+    fn opposite(color: Color) -> Color
+}
+
+pub layer FigureMethods.Live: FigureMethods {
+    fn area(this: Figure) -> f64 {
+        match this { .Circle { radius } => 3.0 * radius * radius, .Rectangle(a, b) => a * b, .Nothing => 0.0 }
+    }
+    fn unit() -> Figure { .Rectangle(1.0, 1.0) }
+    fn opposite(color: Color) -> Color { match color { .Red => .Green, .Green => .Red } }
+}
+
+@derive(Copy, py.Class)
+pub struct Animal { @py.Class(get: true) pub legs: i64 }
+
+@derive(py.Methods)
+pub service AnimalMethods {
+    fn __new__(legs: i64) -> Animal
+    fn walk(this: Animal) -> str
+}
+
+pub layer AnimalMethods.Live: AnimalMethods {
+    fn __new__(legs: i64) -> Animal { Animal { legs } }
+    fn walk(this: Animal) -> str { "on ${this.legs} legs" }
+}
+
+/// An animal too.
+@derive(py.Class)
+@py.Class(base: "Animal")
+pub struct Dog { pub name: str }
+
+@derive(py.Methods)
+pub service DogMethods {
+    fn __new__(name: str) -> (Dog, Animal)
+    fn walk(this: py.Of<Dog>) -> str fails { py.Raised }
+    /// Without the value of the class that it derives from.
+    fn broken() -> Dog
+}
+
+pub layer DogMethods.Live: DogMethods needs { py.Python } {
+    fn __new__(name: str) -> (Dog, Animal) { (Dog { name: name.clone() }, Animal { legs: 4 }) }
+    fn walk(this: py.Of<Dog>) -> str fails { py.Raised } {
+        let animal: py.Of<Animal> = this.object().to()?
+        let name = this.value()?.name
+        "$name walks on ${animal.value()?.legs} legs"
+    }
+    fn broken() -> Dog { Dog { name: "ghost" } }
+}
+
+/// A dict that counts its changes.
+@derive(Copy, py.Class)
+@py.Class(base: "dict")
+pub struct Registry { @py.Class(get: true) pub changes: u64 }
+
+@derive(py.Methods)
+pub service RegistryMethods {
+    fn __new__() -> Registry
+    fn put(this: py.Of<Registry>, key: str, value: py.Object) fails { py.Raised }
+}
+
+pub layer RegistryMethods.Live: RegistryMethods needs { py.Python } {
+    fn __new__() -> Registry { Registry { changes: 0 } }
+    fn put(this: py.Of<Registry>, key: str, value: py.Object) fails { py.Raised } {
+        this.object().set_at(key.clone(), value)?
+        this.update { mut registry => registry.changes = registry.changes + 1 }?
+    }
+}
+
+/// A sequence, as a user would write one in Python.
+@derive(py.Class)
+pub struct Numbers { pub items: Vec<i64> }
+
+@derive(py.Methods)
+pub service NumbersMethods {
+    fn __new__(@py.Methods(args: true) items: Vec<i64>) -> Numbers
+    fn __len__(this: Numbers) -> u64
+    fn __getitem__(this: Numbers, index: u64) -> i64 fails { OutOfRange }
+    fn __setitem__(mut this: Numbers, index: u64, value: i64) fails { OutOfRange }
+    fn __delitem__(mut this: Numbers, index: u64) fails { OutOfRange }
+    fn __contains__(this: Numbers, value: i64) -> bool
+    fn __bool__(this: Numbers) -> bool
+    fn __iter__(this: Numbers) -> Countdown
+    fn __getattr__(this: Numbers, name: str) -> i64 fails { NoSuchNumber }
+    fn __lt__(this: Numbers, other: Numbers) -> bool
+}
+
+@derive(Copy, Show)
+@py.Methods(base: "IndexError")
+pub struct OutOfRange { pub index: u64 }
+
+@derive(Show)
+@py.Methods(base: "AttributeError")
+pub struct NoSuchNumber { pub name: str }
+
+pub layer NumbersMethods.Live: NumbersMethods {
+    fn __new__(items: Vec<i64>) -> Numbers { Numbers { items: items.clone() } }
+    fn __len__(this: Numbers) -> u64 { this.items.len() }
+    fn __getitem__(this: Numbers, index: u64) -> i64 fails { OutOfRange } {
+        this.items.get(index) ?? fail OutOfRange { index }
+    }
+    fn __setitem__(mut this: Numbers, index: u64, value: i64) fails { OutOfRange } {
+        if index >= this.items.len() { fail OutOfRange { index } }
+        this.items[index] = value
+    }
+    fn __delitem__(mut this: Numbers, index: u64) fails { OutOfRange } {
+        let _ = this.items.remove(index) ?? fail OutOfRange { index }
+    }
+    fn __contains__(this: Numbers, value: i64) -> bool { this.items.contains(value) }
+    fn __bool__(this: Numbers) -> bool { !this.items.is_empty() }
+    fn __iter__(this: Numbers) -> Countdown { Countdown { left: this.items.len().to_i64() } }
+    fn __getattr__(this: Numbers, name: str) -> i64 fails { NoSuchNumber } {
+        if name == "first" && !this.items.is_empty() { this.items[0] } else { fail NoSuchNumber { name: name.clone() } }
+    }
+    fn __lt__(this: Numbers, other: Numbers) -> bool { this.items.len() < other.items.len() }
+}
+
+/// An iterator, also an asynchronous one.
+@derive(Copy, py.Class)
+pub struct Countdown { pub left: i64 }
+
+@derive(py.Methods)
+pub service CountdownMethods {
+    fn __new__(left: i64) -> Countdown fails { Negative }
+    fn __iter__(this: py.Of<Countdown>) -> py.Of<Countdown>
+    fn __next__(mut this: Countdown) -> Option<i64>
+    fn __aiter__(this: py.Of<Countdown>) -> py.Of<Countdown>
+    fn __anext__(mut this: Countdown) -> Option<py.Object> fails { py.Raised }
+}
+
+pub layer CountdownMethods.Live: CountdownMethods needs { py.Python } {
+    fn __new__(left: i64) -> Countdown fails { Negative } {
+        if left < 0 { fail Negative { count: left } }
+        Countdown { left }
+    }
+    fn __iter__(this: py.Of<Countdown>) -> py.Of<Countdown> { this }
+    fn __next__(mut this: Countdown) -> Option<i64> {
+        if this.left == 0 { return .None }
+        this.left = this.left - 1
+        .Some(this.left)
+    }
+    fn __aiter__(this: py.Of<Countdown>) -> py.Of<Countdown> { this }
+    fn __anext__(mut this: Countdown) -> Option<py.Object> fails { py.Raised } {
+        if this.left == 0 { return .None }
+        this.left = this.left - 1
+        .Some(py.import_module("asyncio")?.method("sleep", (0i64, this.left))?)
+    }
+}
+
+/// Holds Python objects in several ways.
+@derive(py.Class)
+@py.Class(weakref: true)
+pub struct Node {
+    @py.Class(get: true)
+    pub next: Option<py.Kept>,
+    pub others: Vec<py.Kept>,
+    pub named: Map<str, py.Kept>,
+    pub inner: Box<Holder>,
+}
+
+@derive(Copy, py.Class)
+pub enum Holder {
+    Nothing,
+    Something { what: py.Kept },
+}
+
+@derive(py.Methods)
+pub service NodeMethods {
+    fn __new__(@py.Methods(default: "None") next: Option<py.Kept>) -> Node
+    fn link(mut this: Node, next: Option<py.Kept>)
+    fn add(mut this: Node, name: str, other: py.Kept)
+    fn put(mut this: Node, inner: Holder)
+    fn count(this: Node) -> u64
+    /// Forget an object that is still in the value.
+    fn misuse(mut this: Node, other: py.Object) fails { py.Raised }
+}
+
+pub layer NodeMethods.Live: NodeMethods needs { py.Python } {
+    fn __new__(next: Option<py.Kept>) -> Node {
+        Node { next, others: [], named: Map.new(), inner: Box.new(.Nothing) }
+    }
+    fn link(mut this: Node, next: Option<py.Kept>) { this.next = next }
+    fn add(mut this: Node, name: str, other: py.Kept) {
+        this.others.push(other)
+        let _ = this.named.insert(name.clone(), other)
+    }
+    fn put(mut this: Node, inner: Holder) { this.inner = Box.new(inner) }
+    fn count(this: Node) -> u64 { this.others.len() }
+    fn misuse(mut this: Node, other: py.Object) fails { py.Raised } {
+        let kept = other.keep()?
+        this.next = .Some(kept)
+        let _ = kept.release()?
+    }
+}
+
+/// Holds Python objects in types that aren't classes. Its layer uses Python whenever it is set up.
+@derive(py.Class)
+pub struct Callbacks {
+    pub named: Vec<(str, py.Kept)>,
+    pub last: Last,
+    pub more: More,
+    /// Tuples of every size, for the last one.
+    pub three: Option<(i64, f64, py.Kept)>,
+    pub four: Option<(bool, u8, i8, py.Kept)>,
+    pub five: Option<(u16, i16, u32, i32, py.Kept)>,
+    pub six: Option<(u64, f32, (), std.bytes.Bytes, str, py.Kept)>,
+}
+
+@derive(Copy)
+pub struct Last { pub what: Option<py.Kept>, pub count: u64 }
+
+impl py.Holds for Last {
+    fn kept(v: Last) -> Vec<py.Kept> { match v.what { .Some(kept) => [kept], .None => [] } }
+}
+
+/// A type that has itself in it, and no Python objects.
+pub enum More { Nothing, Some(Box<More>) }
+
+@derive(py.Methods)
+pub service CallbacksMethods {
+    fn __new__() -> Callbacks
+    fn add(mut this: Callbacks, name: str, callback: py.Kept)
+    fn call(this: py.Of<Callbacks>) -> Vec<(str, py.Object)> fails { py.Raised }
+    fn last(this: Callbacks) -> Option<py.Kept>
+}
+
+priv fn use_python() -> u32 needs { py.Python } { py.Python.forget() }
+
+pub layer CallbacksMethods.Live: CallbacksMethods needs { py.Python } {
+    let nothing: u32 = use_python()
+
+    fn __new__() -> Callbacks {
+        let _ = nothing
+        Callbacks {
+            named: [],
+            last: Last { what: .None, count: 0 },
+            more: .Some(Box.new(.Nothing)),
+            three: .None,
+            four: .None,
+            five: .None,
+            six: .None,
+        }
+    }
+    fn add(mut this: Callbacks, name: str, callback: py.Kept) {
+        this.named.push((name.clone(), callback))
+        this.last = Last { what: .Some(callback), count: this.last.count + 1 }
+        this.three = .Some((1, 1.0, callback))
+        this.four = .Some((true, 1, 1, callback))
+        this.five = .Some((1, 1, 1, 1, callback))
+        this.six = .Some((1, 1.0, (), std.bytes.Bytes.from_vec([1]), "1", callback))
+    }
+    fn call(this: py.Of<Callbacks>) -> Vec<(str, py.Object)> fails { py.Raised } {
+        let named = this.update { mut v => v.named.clone() }?
+        [(name.clone(), callback.object()?.call(())?) for (name, callback) in named]
+    }
+    fn last(this: Callbacks) -> Option<py.Kept> { this.last.what }
+}
+
+/// Counts the calls of a function.
+@derive(Copy, py.Class)
+@py.Class(dict: true)
+pub struct Traced {
+    @py.Class(get: true)
+    pub calls: u64,
+    @py.Class(get: true, set: true, name: "__wrapped__")
+    pub wrapped: py.Kept,
+}
+
+@derive(py.Methods)
+pub service TracedMethods {
+    fn __new__(wrapped: py.Kept) -> Traced
+    fn __call__(
+        this: py.Of<Traced>,
+        @py.Methods(args: true) args: Vec<py.Object>,
+        @py.Methods(kwargs: true) kwargs: Map<str, py.Object>,
+    ) -> py.Object fails { py.Raised }
+}
+
+pub layer TracedMethods.Live: TracedMethods needs { py.Python } {
+    fn __new__(wrapped: py.Kept) -> Traced { Traced { calls: 0, wrapped } }
+    fn __call__(this: py.Of<Traced>, args: Vec<py.Object>, kwargs: Map<str, py.Object>) -> py.Object
+        fails { py.Raised } {
+        let wrapped = this.update { mut traced =>
+            traced.calls = traced.calls + 1
+            traced.wrapped
+        }?
+        wrapped.object()?.call_with(args.clone(), kwargs.clone())?
+    }
+}
+
+/// A context manager.
+@derive(Copy, py.Class)
+pub struct Session { @py.Class(get: true) pub open: bool }
+
+@derive(py.Methods)
+pub service SessionMethods {
+    fn __new__() -> Session
+    fn __enter__(mut this: Session) -> u64
+    fn __exit__(mut this: Session, kind: py.Object, error: py.Object, trace: py.Object) -> bool fails { py.Raised }
+    @py.Detach
+    fn crash(mut this: Session)
+    /// Many instances, all on their way at once.
+    fn many(count: i64) -> Vec<Number>
+    /// The same, one by one.
+    fn all (count: i64) -> Vec<py.Of<Number>> fails { py.Raised }
+    /// Instances in every kind of container.
+    fn mixed(last: str) -> (Vec<Number>, Map<i64, Number>, (Number, Counter), Option<Number>, str)
+    /// The same, but with something that Python refuses to make a set of.
+    fn mixed_with_nonsense() -> (Vec<Number>, Map<i64, Number>, Vec<(Number, Counter)>, Set<Vec<i64>>)
+    /// A class that the extension doesn't have.
+    fn stranger() -> Stranger
+    fn know(stranger: Stranger) -> i64
+    fn which(argument: Argument) -> str
+    /// Double it, or use it twice at once.
+    fn grow(number: py.Of<Number>, twice: bool) -> i64 fails { py.Raised }
+}
+
+@derive(py.FromPy)
+pub enum Argument { Listed(Vec<Number>), One(Number), Any(py.Object) }
+
+@derive(Copy, py.Class)
+pub struct Stranger { pub age: i64 }
+
+pub layer SessionMethods.Live: SessionMethods needs { py.Python } {
+    fn __new__() -> Session { Session { open: false } }
+    fn __enter__(mut this: Session) -> u64 {
+        this.open = true
+        1
+    }
+    fn __exit__(mut this: Session, kind: py.Object, error: py.Object, trace: py.Object) -> bool fails { py.Raised } {
+        this.open = false
+        !kind.is_none() && error.is_instance(py.builtin("KeyError")?)?
+    }
+    fn crash(mut this: Session) { assert !this.open }
+    fn many(count: i64) -> Vec<Number> { [Number { value: i } for i in 0..count] }
+    fn all (count: i64) -> Vec<py.Of<Number>> fails { py.Raised } {
+        let out: Vec<py.Of<Number>> = []
+        for i in 0..count { out.push(py.Of.new(Number { value: i })?) }
+        out
+    }
+    fn mixed(last: str) -> (Vec<Number>, Map<i64, Number>, (Number, Counter), Option<Number>, str) {
+        let one = Number { value: 1 }
+        let named: Map<i64, Number> = Map.new()
+        let _ = named.insert(2, one)
+        ([one], named, (one, Counter { count: 3, name: "three" }), .Some(one), last.clone())
+    }
+    fn mixed_with_nonsense() -> (Vec<Number>, Map<i64, Number>, Vec<(Number, Counter)>, Set<Vec<i64>>) {
+        let one = Number { value: 1 }
+        let named: Map<i64, Number> = Map.new()
+        let _ = named.insert(2, one)
+        let lists: Set<Vec<i64>> = Set.new()
+        let _ = lists.insert([1])
+        ([one], named, [(one, Counter { count: 3, name: "three" })], lists)
+    }
+    fn stranger() -> Stranger { Stranger { age: 1 } }
+    fn know(stranger: Stranger) -> i64 { stranger.age }
+    fn which(argument: Argument) -> str {
+        match argument { .Listed(_) => "listed", .One(_) => "one", .Any(_) => "any" }
+    }
+    fn grow(number: py.Of<Number>, twice: bool) -> i64 fails { py.Raised } {
+        number.update { mut inner =>
+            inner.value = if twice { number.value()?.value } else { inner.value * 2 }
+            inner.value
+        }?
+    }
+}
