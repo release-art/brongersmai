@@ -22,6 +22,7 @@ _CAPABILITIES = ".Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Db, 
 _HIDE_SYMBOLS = ["-Wl,--exclude-libs,ALL"] if sys.platform == "linux" else []
 _HERE = Path(__file__).parent
 _SHIM = _HERE / "shim.c"
+_ASYNC = _HERE / "_async.py"
 _BRIDGE = _HERE / "py"
 _LICENCES = _HERE / "THIRD-PARTY-LICENSES.txt"
 
@@ -41,7 +42,8 @@ class BloodExtension(Extension):
     `service` is the full name of the service that becomes the module, such as `word_count.Text`, and
     `submodules` maps the name of each submodule to its service. `classes` maps the full name of each type that becomes
     a class of the module to the service with its methods, or to `None`. A class comes after the one it derives from.
-    Each service needs a layer called `Live`.
+    Each service needs a layer called `Live`. `async_threads` is how many calls of `py.Async` functions can run at
+    once: without it they share the threads of `asyncio.to_thread`.
     """
 
     def __init__(
@@ -52,6 +54,7 @@ class BloodExtension(Extension):
         *,
         submodules: Mapping[str, str] | None = None,
         classes: Mapping[str, str | None] | None = None,
+        async_threads: int | None = None,
     ) -> None:
         files = sorted(path.as_posix() for path in Path(package).rglob("*") if path.is_file())
         init = f"PyInit_{name.rpartition('.')[2]}"
@@ -60,7 +63,11 @@ class BloodExtension(Extension):
         self.submodules = dict(submodules or {})
         self.classes = dict(classes or {})
         units = 1 + len(self.classes) + len(self.submodules)
-        macros: list[tuple[str, str | None]] = [("BRONGERSMAI_INIT", init), ("BRONGERSMAI_UNITS", str(units))]
+        macros: list[tuple[str, str | None]] = [
+            ("BRONGERSMAI_INIT", init),
+            ("BRONGERSMAI_UNITS", str(units)),
+            ("BRONGERSMAI_ASYNC_THREADS", str(async_threads or 0)),
+        ]
         super().__init__(name, sources=[], depends=files, define_macros=macros, py_limited_api=True)
 
 
@@ -129,14 +136,22 @@ def write_workspace(folder: Path, ext: BloodExtension) -> None:
         *(_class(layers, name, service) for name, service in ext.classes.items()),
         *(_module(layers, name, service) for name, service in ext.submodules.items()),
     ]
-    cases = f"\n{' ' * 24}".join(f"{number} => {unit.dispatch}" for number, unit in enumerate(units))
     specs = ", ".join(unit.spec for unit in units)
+    cases = f"\n{' ' * 24}".join(
+        [
+            *(f"{number} => {unit.dispatch}" for number, unit in enumerate(units)),
+            "0xffff_fffe => py.internal.control(function, arguments)",
+            f"_ => py.internal.spec([{specs}])",
+        ]
+    )
     hints = f"\n{' ' * 16}".join(unit.hints for unit in units)
     shutil.copytree(_BRIDGE, folder / "py")
     shutil.copytree(ext.package, folder / package)
     shutil.copy(_SHIM, folder)
     (folder / "glue").mkdir()
     files = {
+        # As numbers, since C limits the length of a string.
+        "async.h": f"static const char async_source[] = {{{', '.join(map(str, _ASYNC.read_bytes()))}, 0}};\n",
         "workspace.blood": f"""\
             Workspace {{
                 members: ["py", "{package}", "glue"]
@@ -164,7 +179,26 @@ def write_workspace(folder: Path, ext: BloodExtension) -> None:
                     let function = operation & 0xffff_ffff
                     match operation >> 32 {{
                         {cases}
-                        _ => py.internal.spec([{specs}])
+                    }}
+                }}
+            }}
+
+            /// Run a call that Python can cancel until it returns.
+            @export("brongersmai_dispatch_async")
+            pub fn dispatch_async(operation: u64, arguments: u64) -> u64 {{
+                provide {{ std.sys.Host, std.tasks.PoolTasks, py.Python }} {{
+                    let function = operation & 0xffff_ffff
+                    let source = try {{ py.internal.begin()? }} catch {{ py.Raised {{}} => return 0 }}
+                    defer std.tasks.CancelSource.close(move source)
+                    scope {{
+                        let here = std.tasks.scope_token()
+                        let watching = fork {{ py.internal.watch(source, here) }}
+                        defer std.tasks.Task.join_ok(move watching)
+                        // Nothing is left to watch for when the call returns.
+                        defer source.cancel()
+                        match operation >> 32 {{
+                            {cases}
+                        }}
                     }}
                 }}
             }}
@@ -195,8 +229,10 @@ class _Unit:
 
 
 def _with(layers: str, service: str) -> str:
-    """Run a service's operation. The operations of a class itself get no layers, as Python runs them at any time."""
-    return f"provide {{ {layers} }} {{ {service}.Py.dispatch(function, arguments) }}"
+    """Run a service's operation. Those on a pipe get no layers, as Python runs them at any time."""
+    call = f"provide {{ {layers} }} {{ {service}.Py.dispatch(function, arguments) }}"
+    # The number is the first above `PART_BITS` in `shim.c`.
+    return f"if function < 0x1_0000 {{ {call} }} else {{ {service}.Py.pipes(function, arguments) }}"
 
 
 def _module(layers: str, name: str, service: str) -> _Unit:
@@ -208,6 +244,7 @@ def _module(layers: str, name: str, service: str) -> _Unit:
 
 
 def _class(layers: str, name: str, service: str | None) -> _Unit:
+    """The operations of a class itself get no layers either."""
     own = f"{name}.Py.dispatch(function, arguments)"
     if service is None:
         return _Unit(dispatch=own, spec=f'{name}.Py.spec("")', hints=f'hints.push({name}.Py.hints(mut known, ""))')

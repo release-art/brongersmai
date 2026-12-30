@@ -1,0 +1,161 @@
+/// Functions that Python can await. They are ordinary Blood functions, which `_async.py` runs on another thread.
+///
+/// `shim.c` keeps the state of each call as numbers of boxes here. A box can be open only once at a time, so all of
+/// this opens them only while it holds the GIL.
+namespace py
+
+/// On an operation: Python awaits it. It runs on another thread, with the GIL released, and must not use Python.
+///
+/// If Python cancels the call, its `scope` is cancelled, and Python waits until it returns. A loop that never waits for
+/// anything should check `std.tasks.scope_cancelled()`.
+///
+/// With a parameter of type `std.sync.Sink<T>`, it is an asynchronous generator of what the operation sends there. With
+/// one of type `std.sync.Receiver<T>`, the operation gets there what Python has in any asynchronous iterable.
+pub trait Async {}
+
+/// How many values wait between Blood and Python.
+priv const ROOM: u64 = 64
+
+/// Operations on a call or a pipe, as `shim.c` numbers them.
+priv const OPEN: u64 = 1
+priv const CLOSE: u64 = 2
+priv const DROP_PIPE: u64 = 3
+priv const HAS_ROOM: u64 = 4
+priv const PASS: u64 = 5
+priv const CANCEL: u64 = 0
+
+/// The two pipes that a call can have, as `shim.c` numbers them.
+priv const IN: u32 = 0
+priv const OUT: u32 = 1
+
+/// Values on their way. A channel closes with the last of either handle, so this keeps one of each.
+priv linear struct Pipe<T> {
+    channel: std.sync.Channel<T>,
+    into: std.sync.Sink<T>,
+    from: std.sync.Receiver<T>,
+}
+
+priv fn drop_pipe<T: std.Portable>(move pipe: Pipe<T>) {
+    let Pipe { channel, into, from } = move pipe
+    std.sync.Sink.release(move into)
+    std.sync.Receiver.release(move from)
+    std.sync.Channel.release(move channel)
+}
+
+priv fn open_pipe<T: std.Portable + std.Storable>() -> u64 {
+    let channel = std.sync.Channel.new<T>(ROOM)
+    let into = channel.sink()
+    let from = channel.with_receiver { from => from.share() }
+    match std.hot.try_box_new_shared(Pipe<T> { channel, into, from }) {
+        .Ok(raw) => raw
+        .Err(pipe) => {
+            drop_pipe(move pipe)
+            0
+        }
+    }
+}
+
+/// Run an operation on a pipe, by the number of its box.
+priv fn use_pipe<T: std.Portable + std.Storable>(operation: u64, raw: u64) -> u64 {
+    match operation {
+        OPEN => open_pipe<T>()
+        CLOSE => {
+            std.hot.with_box<Pipe<T>, ()>(raw) { pipe => pipe.channel.close() }
+            0
+        }
+        DROP_PIPE => {
+            drop_pipe(std.hot.box_into_inner<Pipe<T>>(raw))
+            0
+        }
+        // Nobody else sends, so a value for which there is room now never waits.
+        _ => std.hot.with_box<Pipe<T>, u64>(raw) { pipe =>
+            if pipe.from.len() < ROOM || pipe.from.is_closed() { 1 } else { 0 }
+        }
+    }
+}
+
+/// An operation on the pipe out of Blood. `PASS` waits for values, and returns all that are ready, or `None` at the end.
+pub fn py.internal.pipe_out<T: IntoPy + std.Portable + std.Storable>(operation: u64, word: u64) -> u64
+    needs { Python } {
+    if operation != PASS { return use_pipe<T>(operation, word) }
+    let from = py.internal.receiver<T>(OUT)
+    let values = detached_batch(from)
+    std.sync.Receiver.release(move from)
+    py.internal.ret(move values)
+}
+
+priv fn detached_batch<T: std.Portable>(from: std.sync.Receiver<T>) -> Option<Vec<T>> needs { Python } {
+    Python.detach()
+    defer Python.attach()
+    let first = try { from.recv()? } catch { std.sync.ChannelClosed {} => return .None }
+    let batch: Vec<T> = [first]
+    while batch.len() < ROOM && from.try_recv() is .Ok(v) { batch.push(v) }
+    .Some(batch)
+}
+
+/// An operation on the pipe into Blood. `PASS` waits for room for an argument, and returns whether anyone wants more.
+pub fn py.internal.pipe_in<T: FromPy + std.Portable + std.Storable>(operation: u64, word: u64) -> u64 needs { Python } {
+    if operation != PASS { return use_pipe<T>(operation, word) }
+    try {
+        let v = py.internal.arg<T>(word)?
+        let into = py.internal.sink<T>(IN)
+        let sent = detached_send(into, move v)
+        std.sync.Sink.release(move into)
+        py.internal.ret(sent)
+    } catch { Raised {} => 0 }
+}
+
+priv fn detached_send<T: std.Portable>(into: std.sync.Sink<T>, move v: T) -> bool needs { Python } {
+    Python.detach()
+    defer Python.attach()
+    into.send(move v) is .Ok(_)
+}
+
+pub fn py.internal.sink<T: std.Portable + std.Storable>(which: u32) -> std.sync.Sink<T> needs { Python } {
+    std.hot.with_box<Pipe<T>, std.sync.Sink<T>>(Python.pipe(which)) { pipe => pipe.into.share() }
+}
+
+pub fn py.internal.receiver<T: std.Portable + std.Storable>(which: u32) -> std.sync.Receiver<T> needs { Python } {
+    std.hot.with_box<Pipe<T>, std.sync.Receiver<T>>(Python.pipe(which)) { pipe => pipe.from.share() }
+}
+
+/// Let Python cancel this call. The glue does this first, as `shim.c` expects.
+pub fn py.internal.begin() -> std.tasks.CancelSource needs { Python } fails { Raised } {
+    let source = std.tasks.CancelSource.new()
+    match std.hot.try_box_new_shared(source.share()) {
+        .Ok(raw) => {
+            Python.begin(raw)
+            source
+        }
+        .Err(shared) => {
+            std.tasks.CancelSource.close(move shared)
+            std.tasks.CancelSource.close(move source)
+            fail error("RuntimeError", "too many values are shared with Python at once")
+        }
+    }
+}
+
+/// Cancel a call when Python does. A call that crashes doesn't say that it ended, hence the time limit.
+// ponytail: so a crash shows up to 0.1 s late. Blood's issue 6205 asks for work under a `CancelSource`.
+pub fn py.internal.watch(source: std.tasks.CancelSource, call: std.tasks.CancelToken) needs { std.tasks.Tasks } {
+    while !std.tasks.scope_cancelled() { if source.token().wait_timeout(100_000_000) { call.cancel() } }
+}
+
+/// Cancel a call, or forget it when it has ended, by the number of its box.
+pub fn py.internal.control(operation: u64, raw: u64) -> u64 {
+    if operation == CANCEL {
+        std.hot.with_box<std.tasks.CancelSource, ()>(raw) { source => source.cancel() }
+    } else {
+        std.tasks.CancelSource.close(std.hot.box_into_inner<std.tasks.CancelSource>(raw))
+    }
+    0
+}
+
+/// The hints of an asynchronous generator, and of a parameter that takes an asynchronous iterable.
+pub fn py.internal.generator_hint<T: IntoPy>(mut known: Hints) -> str {
+    "collections.abc.AsyncGenerator[${IntoPy.hint<T>(mut known)}, None]"
+}
+
+pub fn py.internal.iterable_hint<T: FromPy>(mut known: Hints) -> str {
+    "collections.abc.AsyncIterable[${FromPy.hint<T>(mut known)}]"
+}

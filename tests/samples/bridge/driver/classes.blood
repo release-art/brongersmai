@@ -58,6 +58,7 @@ priv fn class_schema(shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>) -> 
         "py.Setter",
         "py.Deleter",
         "py.Constant",
+        "py.Async",
         "driver.Point",
         "py.Of",
         "std.Option",
@@ -153,6 +154,15 @@ pub fn classes() needs { std.sys.Stdio } fails { std.sys.IoError } {
     methods("of the class", [method("a", "class", TEXT, TEXT, [])])?
     methods("reading", [method("a", "this", POINT, TEXT, []), method("b", "this", HANDLE, TEXT, [])])?
     methods("changing", [changing(method("a", "this", POINT, TEXT, []))])?
+    methods(
+        "asynchronous",
+        [
+            method("a", "this", POINT, TEXT, ["py.Async"]),
+            changing(method("b", "this", POINT, TEXT, ["py.Async"])),
+            method("c", "class", TEXT, TEXT, ["py.Async"]),
+        ],
+    )?
+    methods("asynchronous property", [method("x", "this", POINT, TEXT, ["py.Getter", "py.Async"])])?
     methods("constructor", [method("__new__", "x", TEXT, POINT, [])])?
     methods("constructor with the class", [method("__new__", "class", TEXT, POINT, [])])?
     methods("constructor of two values", [method("__new__", "", TEXT, PAIR, [])])?

@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `py.frame` releases the objects that a loop makes, and `keep` makes one outlive the call.
 - Classes: `@derive(py.Class)` on a struct or an enum, and `@derive(py.Methods)` on the service with its methods. They have
   constructors, properties, class and static methods, operators, subclassing, garbage collection and weak references.
+- Async: `@py.Async` makes a function or method that Python awaits. With a `std.sync.Sink` it is an asynchronous generator, and a
+  `std.sync.Receiver` takes an asynchronous iterable. Cancelling reaches the Blood code. `async_threads` gives an extension
+  threads of its own.
 - Type stubs: every build writes them next to the extension, with your docs. `hint` gives the type of a conversion by hand.
 - Wheels: extensions run on every processor of their kind, and carry the licences of Blood and brongersmai.
 - `tools/blood-cov`: line coverage for Blood code.

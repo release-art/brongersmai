@@ -135,6 +135,16 @@ def test_code_that_blood_splits_over_compile_units_is_all_found(tmp_path: Path) 
     assert all(lines.values()), "every function is in the library"
 
 
+def test_threads_can_run_the_same_lines_at_once(tmp_path: Path) -> None:
+    source = Path(__file__).parent / "sample_threads"
+    built = _build(source, tmp_path / "threads", "--dev", "--symbols")
+
+    run = blood_cov.measure(built, source, [str(built)])
+
+    assert run.output == "821\n"
+    assert run.files[source / "main.blood"].missed == frozenset()
+
+
 def test_a_file_without_functions_is_left_out_of_the_report(binary: Path) -> None:
     assert (SAMPLE / "limits.blood").exists()
     assert list(blood_cov.lines_with_code(binary, SAMPLE)) == [SAMPLE / "main.blood"]

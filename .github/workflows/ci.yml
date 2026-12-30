@@ -69,4 +69,4 @@ jobs:
           /usr/bin/python3-dbg -m venv .blood/debug
           .blood/debug/bin/python -m pip install --quiet pytest pytest-cov pytest-xdist pdm-backend --editable .
           .blood/debug/bin/python -c "import sys; print(sys.version, sys.gettotalrefcount())"
-          .blood/debug/bin/python -m pytest --no-cov tests/test_functions.py tests/test_build.py tests/test_example.py
+          .blood/debug/bin/python -m pytest --no-cov tests/test_functions.py tests/test_async.py tests/test_build.py tests/test_example.py

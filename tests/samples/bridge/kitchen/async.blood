@@ -1,0 +1,196 @@
+/// Functions that Python awaits.
+namespace kitchen
+
+@derive(Copy, Show)
+pub struct Late { at: u64 }
+
+/// Its base can't leave a coroutine, nor be in a future.
+@derive(Copy, Show)
+@py.Module(base: "StopIteration")
+pub struct Ended {}
+
+/// Functions to wait for.
+@derive(py.Module)
+pub service Waiting {
+    /// Sleep for `ms` milliseconds, and return `who`.
+    @py.Async
+    fn nap(ms: i64, @py.Module(default: "'you'") who: str) -> str fails { std.tasks.Cancelled }
+    /// Sleep in two tasks at once.
+    @py.Async
+    fn nap_in_tasks(ms: i64)
+    /// Loop until Python cancels it.
+    @py.Async
+    fn work() -> u64
+    @py.Async
+    fn crash()
+    @py.Async
+    fn end() fails { Ended }
+    /// Count to `count`, but fail or crash at `fail_at` or `crash_at`.
+    @py.Async
+    fn numbers(
+        count: u64,
+        out: std.sync.Sink<u64>,
+        @py.Module(default: "None") fail_at: Option<u64>,
+        @py.Module(default: "None") crash_at: Option<u64>,
+    ) fails { Late }
+    /// Send one value, then wait.
+    @py.Async
+    fn one_and_wait(out: std.sync.Sink<i64>)
+    /// Add numbers up, at most `limit` of them. Also return whether it was cancelled.
+    @py.Async
+    fn total(numbers: std.sync.Receiver<i64>, @py.Module(default: "None") limit: Option<u64>) -> (i64, bool)
+    @py.Async
+    fn doubled(numbers: std.sync.Receiver<i64>, out: std.sync.Sink<i64>)
+    /// Send 0, then wait for a number, and nothing else.
+    @py.Async
+    fn stubborn(numbers: std.sync.Receiver<i64>, out: std.sync.Sink<i64>)
+    /// More parameters than the shim has room for at first.
+    @py.Async
+    fn many(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        h: i64,
+        i: i64,
+        j: i64,
+        k: i64,
+        l: i64,
+        m: i64,
+        n: i64,
+        o: i64,
+        p: i64,
+        numbers: std.sync.Receiver<i64>,
+    ) -> i64
+}
+
+pub layer Waiting.Live: Waiting needs { std.tasks.Tasks } {
+    fn nap(ms: i64, who: str) -> str fails { std.tasks.Cancelled } {
+        std.tasks.sleep(std.time.millis(ms))?
+        who.clone()
+    }
+    fn nap_in_tasks(ms: i64) { let _ = all { slept(ms), slept(ms) } }
+    fn work() -> u64 {
+        let rounds: u64 = 0
+        while !std.tasks.scope_cancelled() { rounds += 1 }
+        rounds
+    }
+    fn crash() { let _ = item(1) }
+    fn end() fails { Ended } { fail Ended {} }
+    fn numbers(count: u64, out: std.sync.Sink<u64>, fail_at: Option<u64>, crash_at: Option<u64>) fails { Late } {
+        for i in 0..count {
+            if fail_at is .Some(at) && at == i { fail Late { at } }
+            if crash_at is .Some(at) && at == i { let _ = item(at) }
+            if out.send(i) is .Err(_) { return }
+        }
+    }
+    fn one_and_wait(out: std.sync.Sink<i64>) {
+        let _ = out.send(1)
+        let _ = slept(60_000)
+    }
+    fn total(numbers: std.sync.Receiver<i64>, limit: Option<u64>) -> (i64, bool) {
+        let sum: i64 = 0
+        let left = limit ?? std.u64.MAX
+        while left > 0 && next_of(numbers) is .Some(n) {
+            sum += n
+            left -= 1
+        }
+        (sum, std.tasks.scope_cancelled())
+    }
+    fn doubled(numbers: std.sync.Receiver<i64>, out: std.sync.Sink<i64>) {
+        while next_of(numbers) is .Some(n) && out.send(n * 2) is .Ok(_) {}
+    }
+    fn stubborn(numbers: std.sync.Receiver<i64>, out: std.sync.Sink<i64>) {
+        let _ = out.send(0)
+        while !(numbers.try_recv() is .Ok(_)) {}
+    }
+    fn many(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        h: i64,
+        i: i64,
+        j: i64,
+        k: i64,
+        l: i64,
+        m: i64,
+        n: i64,
+        o: i64,
+        p: i64,
+        numbers: std.sync.Receiver<i64>,
+    ) -> i64 {
+        a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + (next_of(numbers) ?? 0)
+    }
+}
+
+/// Returns whether it slept for so long, and wasn't cancelled.
+priv fn slept(ms: i64) -> bool needs { std.tasks.Tasks } {
+    try {
+        std.tasks.sleep(std.time.millis(ms))?
+        true
+    } catch { std.tasks.Cancelled {} => false }
+}
+
+priv fn next_of(numbers: std.sync.Receiver<i64>) -> Option<i64> {
+    try { .Some(numbers.recv()?) } catch { std.sync.ChannelClosed {} => .None }
+}
+
+priv fn item(index: u64) -> i64 {
+    let one: Vec<i64> = [1]
+    one[index + 1]
+}
+
+/// A count, with methods to wait for.
+@derive(Copy, py.Class)
+pub struct Tally {
+    @py.Class(get: true)
+    count: i64,
+}
+
+@derive(py.Methods)
+pub service TallyMethods {
+    fn __new__(@py.Methods(default: "0") count: i64) -> Tally
+    @py.Async
+    fn add(mut this: Tally, n: i64, @py.Methods(default: "0") ms: i64) -> i64
+    @py.Async
+    fn make(class: py.Object, count: i64) -> Tally
+    /// Count down to 0, without changing it.
+    @py.Async
+    fn countdown(this: Tally, out: std.sync.Sink<Tally>)
+    fn __aiter__(this: py.Of<Tally>) -> py.Of<Tally>
+    @py.Async
+    fn __anext__(mut this: Tally) -> Option<i64>
+    @py.Async
+    fn __aenter__(this: py.Of<Tally>) -> py.Of<Tally>
+    @py.Async
+    fn __aexit__(mut this: Tally, @py.Methods(args: true) error: Vec<py.Object>)
+}
+
+pub layer TallyMethods.Live: TallyMethods needs { std.tasks.Tasks } {
+    fn __new__(count: i64) -> Tally { Tally { count } }
+    fn add(mut this: Tally, n: i64, ms: i64) -> i64 {
+        let _ = slept(ms)
+        this.count += n
+        this.count
+    }
+    fn make(class: py.Object, count: i64) -> Tally { Tally { count } }
+    fn countdown(this: Tally, out: std.sync.Sink<Tally>) {
+        let count = this.count
+        while count > 0 && out.send(Tally { count }) is .Ok(_) { count -= 1 }
+    }
+    fn __aiter__(this: py.Of<Tally>) -> py.Of<Tally> { this }
+    fn __anext__(mut this: Tally) -> Option<i64> {
+        if this.count == 0 { return .None }
+        this.count -= 1
+        .Some(this.count)
+    }
+    fn __aenter__(this: py.Of<Tally>) -> py.Of<Tally> { this }
+    fn __aexit__(mut this: Tally, error: Vec<py.Object>) { this.count = -1 }
+}

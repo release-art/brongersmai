@@ -32,6 +32,7 @@ pub layer Text.Live: Text {
 
 - **Plain Blood.** You write a `service`; the signature, defaults, docs and exceptions in Python come from it.
 - **Classes** with properties, operators, subclassing and garbage collection, from a struct or an enum.
+- **Async.** Python can await Blood functions, and stream values out of them and into them.
 - **Any Python object** can be used from Blood, with no reference counting to get wrong.
 - **Crashes are exceptions.** Reading outside an array raises `BloodTrap`, and Python goes on.
 - **Type stubs** come with every build, so editors and type checkers know your extension.
@@ -64,7 +65,7 @@ The example is also the template for your own project: [copy it](examples/word-c
 
 ## Documentation
 
-- [User guide](docs/guide.md): functions, your own types, Python objects, classes, stubs and wheels.
+- [User guide](docs/guide.md): functions, your own types, Python objects, classes, async, stubs and wheels.
 - [From PyO3](docs/from-pyo3.md): what each PyO3 feature is called here, and what is missing.
 - [Design](PLAN.md): how it works, and why.
 - [Changelog](CHANGELOG.md).
