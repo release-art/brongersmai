@@ -21,7 +21,7 @@ from tests.conftest import ROOT, build, write_package
             "docs/guide.md",
             "shop",
             "Prices",
-            {"shapes": "shop.Shapes", "orders": "shop.Orders"},
+            {"shapes": "shop.Shapes", "orders": "shop.Orders", "suppliers": "shop.Suppliers"},
             {"shop.Basket": "shop.BasketMethods"},
         ),
     ],

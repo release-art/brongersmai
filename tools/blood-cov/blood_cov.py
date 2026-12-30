@@ -62,6 +62,7 @@ _LINE_ENTRY = re.compile(
 )
 _LEFTOVER = re.compile(r"^(\d+): address = ", re.MULTILINE)
 _EXITED = re.compile(r"^Process \d+ exited with status = (-?\d+)", re.MULTILINE)
+_CRASHED = re.compile(r"stop reason = (?!one-shot breakpoint)")
 _LAUNCH = "(lldb) process launch\n"
 
 
@@ -182,6 +183,9 @@ def measure(binary: Path, source: Path, command: Sequence[str]) -> Run:
                     for at in places
                 ),
                 "process launch",
+                # lldb stops when several threads reach a breakpoint at once, but at most once for each breakpoint.
+                # To go on after the end is an error, which does nothing.
+                *["process continue"] * len(places),
                 "process status",
                 "breakpoint list --brief",
             ],
@@ -191,7 +195,7 @@ def measure(binary: Path, source: Path, command: Sequence[str]) -> Run:
             path.read_text(encoding="utf-8", errors="replace") if path.exists() else "" for path in (output, errors)
         ]
     exited = _EXITED.search(printed)
-    if exited is None:
+    if exited is None or _CRASHED.search(printed):
         why = printed.partition(_LAUNCH)[2] or printed
         raise BloodCovError("\n".join(["the command crashed or never started:", *said, why]))
     left = {places[int(number) - 1] for number in _LEFTOVER.findall(printed)}

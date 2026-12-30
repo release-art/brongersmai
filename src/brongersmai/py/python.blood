@@ -75,6 +75,10 @@ pub extern service Python {
     /// Release the GIL until `attach`.
     fn detach() = "bpy_detach"
     fn attach() = "bpy_attach"
+    /// Let an asynchronous call be cancelled by the number of this box.
+    fn begin(source: u64) = "bpy_begin"
+    /// The box with one of its pipes: into Blood (0) or out of it (1).
+    fn pipe(which: u32) -> u64 = "bpy_pipe"
 }
 
 /// A Python exception on its way to the caller.

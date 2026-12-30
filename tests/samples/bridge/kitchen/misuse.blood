@@ -28,6 +28,11 @@ pub service Misuse {
     fn mix_stale(which: u64) fails { py.Raised }
     fn use_released() -> py.Object fails { py.Raised }
     fn caught_nothing() -> bool
+    /// Use what only an asynchronous call has.
+    fn wait_for_nothing() -> u64
+    /// Share values with Python until there is no place for more.
+    fn fill_boxes() -> Vec<u64>
+    fn empty_boxes(boxes: Vec<u64>)
     fn many(
         a: i64,
         b: i64,
@@ -156,6 +161,16 @@ pub layer Misuse.Live: Misuse needs { py.Python } {
         o
     }
     fn caught_nothing() -> bool { py.caught() is .None }
+    fn wait_for_nothing() -> u64 {
+        py.Python.begin(1)
+        py.Python.pipe(1)
+    }
+    fn fill_boxes() -> Vec<u64> {
+        let boxes: Vec<u64> = []
+        while std.hot.try_box_new_shared(1i64) is .Ok(raw) { boxes.push(raw) }
+        boxes
+    }
+    fn empty_boxes(boxes: Vec<u64>) { for raw in boxes { std.hot.box_drop<i64>(raw) } }
     fn many(
         a: i64,
         b: i64,

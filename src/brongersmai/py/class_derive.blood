@@ -383,7 +383,7 @@ priv fn subclass(
         members.variant_hints.push(hint_of_type(mut b, s, "argument", w.fields[i].ty)?)
     }
     members.variant_hints.push(std.meta.str_lit(mut b, "typing.Self"))
-    let Signature { text, spec } = signature("def", params)?
+    let Signature { text, spec } = signature(s, "def", params)?
     put(mut members.variants, ["new", number, "__new__", "__new__($text)\n--\n\n"])
     members.variants.push(spec)
 

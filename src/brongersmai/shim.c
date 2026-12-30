@@ -13,9 +13,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <structmember.h>
+#include "async.h"  // `async_source`, made by the build from `_async.py`
 
-// Made by the build: one entry point for the whole extension, and Blood's runtime hooks.
+// Made by the build: the entry point for the whole extension, another for calls that can be cancelled, and Blood's runtime
+// hooks.
 extern uint64_t brongersmai_dispatch(uint64_t operation, uint64_t arguments);
+extern uint64_t brongersmai_dispatch_async(uint64_t operation, uint64_t arguments);
 extern int32_t blood_last_trap_code(void);
 extern const char *blood_last_trap_msg(void);
 
@@ -58,6 +61,8 @@ typedef struct {
     PyObject *holder;   // of the class that it belongs to, or NULL
     Class *class;
     bool operator;  // it returns NotImplemented for an argument of the wrong type
+    bool asynchronous, streams;  // it is a coroutine function, or an asynchronous generator
+    size_t input;                // the parameter that takes an asynchronous iterable, or NOWHERE
 } Function;
 
 typedef struct {
@@ -68,6 +73,10 @@ enum { INLINE_REFERENCES = 16, INDEX_BITS = 24, UNIT_BITS = 32, SPEC_OPERATION =
 // Operations on a class's table, which class.blood has too. They take and return plain numbers.
 enum { MAKE_TABLE = 0xffffffff, DROP = 0xfffffffe, ADOPT = 0xfffffffd, DISCARD = 0xfffffffc };
 #define NOWHERE SIZE_MAX
+// Operations on an asynchronous call, and on its pipes, which async.blood has too.
+enum { CONTROL = 0xfffffffe, CANCEL = 0, FORGET = 1 };
+enum { OPEN = 1, CLOSE, DROP_PIPE, HAS_ROOM, PASS, PART_BITS = 16 };
+enum { IN, OUT, PIPES };
 
 // A handle is a reference's generation and its index in the frame. What takes the place of a released reference is of
 // a later generation, so an old handle never finds it.
@@ -76,10 +85,21 @@ typedef struct {
     uint64_t generation;
 } Reference;
 
+// A call of an asynchronous function, from when Python makes it until all of it has ended: see `_async.py`.
+typedef struct {
+    PyObject_HEAD
+    PyObject *self;         // the function's
+    PyObject *arguments;    // a tuple with one for each parameter
+    uint64_t source;        // what cancels it in Blood, while it runs, or 0
+    uint64_t pipes[PIPES];  // in Blood, or 0
+    bool begun, cancelled;
+} Job;
+
 // One call into Blood.
 typedef struct Frame {
     struct Frame *outer;
     const Function *function;
+    Job *job;                 // or NULL
     PyThreadState *released;  // set while the GIL is released
     bool misused;             // Python was used while the GIL was released
     bool refused;             // the error is that an argument doesn't fit
@@ -469,7 +489,7 @@ uint32_t bpy_forget(void) {
 }
 
 // The types of the bridge's own objects, made at the first import and never released, like any other global in C.
-enum { CELL, VALUE, METHOD, TYPES };
+enum { CELL, VALUE, METHOD, JOB, TYPES };
 static PyObject *types[TYPES], *bound_method;
 
 // An object that Blood keeps after a call. A cell is loose until an instance holds it: then it goes with the instance,
@@ -733,6 +753,12 @@ static void attach(Frame *frame) {
 
 void bpy_attach(void) { attach(top); }
 
+void bpy_begin(uint64_t source) {
+    if (top->job) top->job->source = source;
+}
+
+uint64_t bpy_pipe(uint32_t which) { return top->job ? top->job->pipes[which % PIPES] : 0; }
+
 static void enter(Frame *frame, const Function *function) {
     *frame = (Frame){
         .outer = top, .function = function, .generation = next_generation(), .room = INLINE_REFERENCES
@@ -741,8 +767,12 @@ static void enter(Frame *frame, const Function *function) {
     top = frame;
 }
 
-static PyObject *run(Frame *frame) {
-    uint64_t result = brongersmai_dispatch(frame->function->operation, frame->generation << INDEX_BITS);
+// Run the frame's function, or an operation on one of its pipes, with the reference at `index`.
+static PyObject *run_part(Frame *frame, uint64_t part, size_t index) {
+    uint64_t operation = frame->function->operation + (part << PART_BITS);
+    uint64_t arguments = frame->generation << INDEX_BITS | index;
+    bool cancellable = frame->job && !part;
+    uint64_t result = (cancellable ? brongersmai_dispatch_async : brongersmai_dispatch)(operation, arguments);
     int32_t trapped = blood_last_trap_code();
     attach(frame);  // a trap skips the operation's own
     PyObject *object = result && !frame->misused ? Py_XNewRef(object_of(result)) : NULL;
@@ -760,6 +790,8 @@ static PyObject *run(Frame *frame) {
     }
     return object;
 }
+
+static PyObject *run(Frame *frame) { return run_part(frame, 0, 0); }
 
 // Last, as releasing an object can run Python code, which can call Blood again.
 static void leave(Frame *frame) {
@@ -842,10 +874,175 @@ static bool bind(Frame *frame, PyObject *const *arguments, size_t given, PyObjec
     return true;
 }
 
-static PyObject *call(PyObject *self, PyObject *const *arguments, Py_ssize_t given, PyObject *keywords) {
+// The number that an operation on a pipe has after the function's own.
+static uint64_t part_of(size_t which, uint64_t operation) { return operation + which * PASS; }
+
+// These operations need no frame, as they don't use Python.
+static uint64_t use_pipe(const Job *job, size_t which, uint64_t operation) {
+    const Function *function = PyModule_GetState(job->self);
+    uint64_t part = part_of(which, operation) << PART_BITS;
+    return brongersmai_dispatch(function->operation + part, job->pipes[which]);
+}
+
+static void control(const Job *job, uint64_t operation) {
+    if (job->source) brongersmai_dispatch((uint64_t)CONTROL << UNIT_BITS | operation, job->source);
+}
+
+static int visit_job(PyObject *self, visitproc visit, void *arg) {
+    return visit_both(self, ((Job *)self)->arguments, visit, arg);
+}
+
+static void free_job(PyObject *self) {
+    Job *job = (Job *)self;
+    PyTypeObject *type = Py_TYPE(self);
+    PyObject_GC_UnTrack(self);
+    for (size_t i = 0; i < PIPES; i++) {
+        if (job->pipes[i]) use_pipe(job, i, DROP_PIPE);
+    }
+    Py_DECREF(job->self);
+    Py_DECREF(job->arguments);
+    PyObject_GC_Del(self);
+    Py_DECREF(type);
+}
+
+// Keep a call and its arguments for later.
+static Job *new_job(PyObject *self, const Frame *frame) {
+    const Function *function = frame->function;
+    PyObject *arguments = PyTuple_New((Py_ssize_t)function->count);
+    Job *job = arguments ? PyObject_GC_New(Job, (PyTypeObject *)types[JOB]) : NULL;
+    if (!job) {
+        Py_XDECREF(arguments);
+        return NULL;
+    }
+    for (size_t i = 0; i < function->count; i++) {
+        PyTuple_SetItem(arguments, (Py_ssize_t)i, Py_NewRef(frame->references[i].object));
+    }
+    job->self = Py_NewRef(self);
+    job->arguments = arguments;
+    job->source = job->pipes[IN] = job->pipes[OUT] = 0;
+    job->begun = job->cancelled = false;
+    PyObject_GC_Track(job);
+    bool wanted[PIPES] = {[IN] = function->input != NOWHERE, [OUT] = function->streams};
+    for (size_t i = 0; i < PIPES; i++) {
+        if (!wanted[i]) continue;
+        job->pipes[i] = use_pipe(job, i, OPEN);
+        if (job->pipes[i]) continue;
+        PyErr_SetString(PyExc_RuntimeError, "too many values are shared with Python at once");
+        Py_DECREF(job);
+        return NULL;
+    }
+    return job;
+}
+
+// In a traceback, and for the tests' measure of coverage.
+#ifndef BRONGERSMAI_ASYNC_FILE
+#define BRONGERSMAI_ASYNC_FILE "<brongersmai>"
+#endif
+
+// The `Driver` of `_async.py`, made for the first asynchronous call, so that others needn't wait for asyncio. It is never
+// released, like any other global in C.
+static PyObject *driver;
+
+static bool make_driver(void) {
+    // Blood code that imports something does so for the Python code that called it, which needs these.
+    PyObject *globals = Py_BuildValue("{sO}", "__builtins__", PyEval_GetBuiltins());
+    PyObject *code = globals ? Py_CompileString(async_source, BRONGERSMAI_ASYNC_FILE, Py_file_input) : NULL;
+    PyObject *ran = code ? PyEval_EvalCode(code, globals, globals) : NULL;
+    if (ran) driver = PyObject_CallFunction(PyDict_GetItemString(globals, "Driver"), "i", BRONGERSMAI_ASYNC_THREADS);
+    Py_XDECREF(ran);
+    Py_XDECREF(code);
+    Py_XDECREF(globals);
+    return driver;
+}
+
+// Make the coroutine or asynchronous generator that runs the call.
+static PyObject *start(PyObject *self, const Frame *frame) {
+    const Function *function = frame->function;
+    Job *job = driver || make_driver() ? new_job(self, frame) : NULL;
+    if (!job) return NULL;
+    PyObject *streams = function->streams ? Py_True : Py_False;
+    PyObject *input = function->input != NOWHERE ? frame->references[function->input].object : NULL;
+    const char *format = input ? "OsOO" : "OsO";
+    PyObject *made = PyObject_CallFunction(driver, format, job, function->method.ml_name, streams, input);
+    Py_DECREF(job);
+    return made;
+}
+
+static PyObject *run_job(PyObject *self, PyObject *Py_UNUSED(none)) {
+    Job *job = (Job *)self;
+    PyObject *result = NULL;
+    if (job->cancelled) {
+        result = Py_NewRef(Py_None);
+    } else {
+        job->begun = true;
+        Frame frame;
+        enter(&frame, PyModule_GetState(job->self));
+        frame.job = job;
+        size_t count = frame.function->count;
+        if (count <= frame.room || grow(&frame, count)) {
+            frame.used = count;
+            for (size_t i = 0; i < count; i++) {
+                set_argument(&frame, i, Py_NewRef(PyTuple_GetItem(job->arguments, (Py_ssize_t)i)));
+            }
+            result = run(&frame);
+        }
+        leave(&frame);
+        control(job, FORGET);
+        job->source = 0;
+    }
+    // Whoever waits for this function must not do so for ever, also if it crashed.
+    for (size_t i = 0; i < PIPES; i++) {
+        if (job->pipes[i]) use_pipe(job, i, CLOSE);
+    }
+    return result;
+}
+
+static PyObject *cancel_job(PyObject *self, PyObject *Py_UNUSED(none)) {
+    Job *job = (Job *)self;
+    job->cancelled = true;
+    control(job, CANCEL);
+    if (job->pipes[OUT]) use_pipe(job, OUT, CLOSE);
+    return PyBool_FromLong(job->begun);
+}
+
+// Pass values through a pipe. A value for Blood is where its parameter is, so that an error can name that.
+static PyObject *pass(PyObject *self, size_t which, PyObject *value) {
+    Job *job = (Job *)self;
     Frame frame;
-    enter(&frame, PyModule_GetState(self));
-    PyObject *result = bind(&frame, arguments, (size_t)given, keywords) ? run(&frame) : NULL;
+    enter(&frame, PyModule_GetState(job->self));
+    frame.job = job;
+    size_t index = which == IN ? frame.function->input : 0;
+    PyObject *result = NULL;
+    if (index < frame.room || grow(&frame, index + 1)) {
+        frame.used = index + 1;
+        set_argument(&frame, index, Py_XNewRef(value));
+        result = run_part(&frame, part_of(which, PASS), index);
+    }
+    leave(&frame);
+    return result;
+}
+
+static PyObject *pull(PyObject *self, PyObject *Py_UNUSED(none)) { return pass(self, OUT, NULL); }
+
+static PyObject *feed(PyObject *self, PyObject *value) { return pass(self, IN, value); }
+
+static PyObject *has_room(PyObject *self, PyObject *Py_UNUSED(none)) {
+    return PyBool_FromLong((long)use_pipe((Job *)self, IN, HAS_ROOM));
+}
+
+static PyObject *finish(PyObject *self, PyObject *Py_UNUSED(none)) {
+    use_pipe((Job *)self, IN, CLOSE);
+    Py_RETURN_NONE;
+}
+
+static PyObject *call(PyObject *self, PyObject *const *arguments, Py_ssize_t given, PyObject *keywords) {
+    const Function *function = PyModule_GetState(self);
+    PyObject *result = NULL;
+    Frame frame;
+    enter(&frame, function);
+    if (bind(&frame, arguments, (size_t)given, keywords)) {
+        result = function->asynchronous ? start(self, &frame) : run(&frame);
+    }
     leave(&frame);
     return result;
 }
@@ -941,12 +1138,25 @@ static PyType_Slot method_slots[] = {
     {Py_tp_dealloc, free_method},
     {0}
 };
+static PyMethodDef job_methods[] = {
+    {"run", run_job, METH_NOARGS, NULL},
+    {"cancel", cancel_job, METH_NOARGS, NULL},
+    {"pull", pull, METH_NOARGS, NULL},
+    {"has_room", has_room, METH_NOARGS, NULL},
+    {"feed", feed, METH_O, NULL},
+    {"finish", finish, METH_NOARGS, NULL},
+    {0}
+};
+static PyType_Slot job_slots[] = {
+    {Py_tp_traverse, visit_job}, {Py_tp_dealloc, free_job}, {Py_tp_methods, job_methods}, {0}
+};
 static PyType_Spec type_specs[TYPES] = {
     [CELL] = {"brongersmai.cell", sizeof(Cell), 0, OWN_TYPE | Py_TPFLAGS_HAVE_GC, cell_slots},
     [VALUE] = {"brongersmai.value", sizeof(Value), 0, OWN_TYPE | Py_TPFLAGS_HAVE_GC, value_slots},
     [METHOD] = {
         "brongersmai.method", sizeof(Method), 0, OWN_TYPE | HAVE_VECTORCALL | Py_TPFLAGS_METHOD_DESCRIPTOR, method_slots
     },
+    [JOB] = {"brongersmai.job", sizeof(Job), 0, OWN_TYPE | Py_TPFLAGS_HAVE_GC, job_slots},
 };
 
 static void free_function(void *self) {
@@ -1069,10 +1279,21 @@ static bool add_member(Building *building, const char *kind, const char *name, P
     return put(building->members, name, member);
 }
 
+// Whether a kind starts with this word, which is then taken off.
+static bool take_word(const char **kind, const char *word) {
+    size_t size = strlen(word);
+    if (strncmp(*kind, word, size) != 0) return false;
+    *kind += size;
+    return true;
+}
+
 static bool add_function(Building *building, uint64_t unit, const char *kind, const char **spec) {
+    bool streams = take_word(&kind, "stream "), asynchronous = take_word(&kind, "async ") || streams;
     PyObject *self = PyModule_Create(&function_module);
     if (!self) return false;
     Function *function = PyModule_GetState(self);
+    function->asynchronous = asynchronous;
+    function->streams = streams;
     function->operation = unit << UNIT_BITS | strtoull(next(spec), NULL, 10);
     function->errors = Py_NewRef(building->errors);
     function->trap = Py_NewRef(building->trap);
@@ -1087,7 +1308,7 @@ static bool add_function(Building *building, uint64_t unit, const char *kind, co
     function->method = (PyMethodDef){
         name, (PyCFunction)(void (*)(void))(constructs ? construct : call), METH_FASTCALL | METH_KEYWORDS, doc
     };
-    function->rest = function->named = NOWHERE;
+    function->rest = function->named = function->input = NOWHERE;
     bool good = true;
     size_t only_keyword = NOWHERE;
     for (const char *parameter; good && *(parameter = next(spec));) {
@@ -1099,6 +1320,7 @@ static bool add_function(Building *building, uint64_t unit, const char *kind, co
             size_t stars = strspn(parameter, "*");
             if (stars == 1) function->rest = function->count;
             if (stars == 2) function->named = function->count;
+            if (take_word(&parameter, "<")) function->input = function->count;
             if (stars && only_keyword == NOWHERE) only_keyword = function->count;
             good = add_parameter(function, parameter + stars, next(spec));
         }
