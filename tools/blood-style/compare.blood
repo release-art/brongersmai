@@ -1,0 +1,88 @@
+/// Whether two texts are the same code in different layouts. It guards every write of the formatter.
+namespace blood_style
+
+/// A token or a comment.
+priv struct Piece {
+    at: u64
+    text: str
+}
+
+/// The first place where `after` is not `before` in another layout, if any. All that may differ is the space between
+/// tokens, and the commas `after` adds where it splits a list. Blood's parser must also read both the same way, because
+/// a line break can end a statement.
+priv fn differences(before: str, after: str) -> Vec<Finding> fails { blood.Rejected } {
+    let old = pieces(before)?
+    let new = pieces(after) catch { blood.Rejected => return [difference(0)] }
+    // For each byte, which piece it is in, and where.
+    let old_order: Vec<u64> = [0 for _ in 0..before.len() + 1]
+    let new_order: Vec<u64> = [0 for _ in 0..after.len() + 1]
+    let j = 0
+    for i in 0..old.len() {
+        if j < new.len() && new[j].text == "," && old[i].text != "," { j += 1 }
+        if j == new.len() || new[j].text != old[i].text { return [difference(old[i].at)] }
+        number_bytes(old[i], i, mut old_order)
+        number_bytes(new[j], i, mut new_order)
+        j += 1
+    }
+    fill_spaces(mut old_order)
+    fill_spaces(mut new_order)
+    let old_spans = spans(blood.parse(before)?)
+    let new_tree = blood.parse(after) catch { blood.Rejected => return [difference(0)] }
+    let new_spans = spans(new_tree)
+    for i in 0..old_spans.len() {
+        let was = old_spans[i]
+        let same = i < new_spans.len() && {
+            let is_now = new_spans[i]
+            old_order[was.lo.to_u64()] == new_order[is_now.lo.to_u64()]
+                && old_order[was.hi.to_u64() - 1] == new_order[is_now.hi.to_u64() - 1]
+        }
+        if !same { return [difference(was.lo.to_u64())] }
+    }
+    []
+}
+
+priv fn difference(at: u64) -> Finding {
+    Finding { at: at.to_u32(), rule: "layout", message: "the code would not be the same from here on" }
+}
+
+/// A finding if laying out the text once more changes it again.
+priv fn unstable(laid_out: str) -> Vec<Finding> fails { blood.Rejected } {
+    let again = layout(laid_out)?
+    [Finding { at: 0, rule: "layout", message: "the layout would change again" } for _ in 0..1 if again != laid_out]
+}
+
+/// The tokens and comments of `text`, in order.
+priv fn pieces(text: str) -> Vec<Piece> fails { blood.Rejected } {
+    let found: Vec<Piece> = []
+    let from = code_start(text)
+    for token in blood.parse_lex(text)? {
+        let at = token.span.lo.to_u64()
+        for comment in comments_between(text, from, at) {
+            found.push(Piece { at: comment.at, text: comment.text.clone() })
+        }
+        found.push(Piece { at, text: token.text.clone() })
+        from = token.span.hi.to_u64()
+    }
+    found
+}
+
+/// Gives each byte of `piece` a number that says which piece it is in, and where: the same in any layout.
+priv fn number_bytes(piece: Piece, order: u64, mut numbers: Vec<u64>) {
+    for i in 0..piece.text.len() { numbers[piece.at + i] = (order << 32) + i }
+}
+
+/// Counts the space after a piece as part of it, since a span can end there.
+priv fn fill_spaces(mut numbers: Vec<u64>) {
+    for i in 1..numbers.len() { if numbers[i] == 0 { numbers[i] = numbers[i - 1] } }
+}
+
+/// Where everything in the tree starts and ends. With the same tokens, the same spans mean the same tree.
+priv fn spans(tree: blood.Surface) -> Vec<blood.TextSpan> {
+    let found: Vec<blood.TextSpan> = []
+    for item in tree.items { found.push(item.span) }
+    for member in tree.members { found.push(member.span) }
+    for expr in tree.exprs { found.push(expr.span) }
+    for ty in tree.types { found.push(ty.span) }
+    for pat in tree.pats { found.push(pat.span) }
+    found
+}

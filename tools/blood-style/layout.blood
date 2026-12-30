@@ -1,0 +1,344 @@
+/// The one layout of Blood code: what goes on which line.
+namespace blood_style
+
+priv const WIDTH: u64 = 120
+priv const INDENT: u64 = 4
+/// What is in a bracket is too short to get lines of its own.
+priv const SHORT: u64 = 20
+
+/// What is between a token and the one before it.
+priv struct Gap {
+    comments: Vec<Comment>
+    /// The line ends here in any layout.
+    ends_line: bool
+    /// It is between two statements, arguments or other items of one bracket.
+    separates: bool
+    blank_line: bool
+    /// How many gaps end a line, up to and with this one.
+    line_ends: u64
+}
+
+/// A layout in the making.
+priv struct Page {
+    s: Syntax
+    gaps: Vec<Gap>
+    /// The bracket's items each get a line.
+    split: Vec<bool>
+    /// The bracket holds items with commas between them, and gets one after the last when it splits.
+    list: Vec<bool>
+    /// The end of the chain that breaks in this gap, or `OUTSIDE`.
+    broken: Vec<u64>
+    /// The chains and split brackets around the current token, the inner ones last.
+    frames: Vec<Frame>
+    out: str
+    column: u64
+    /// Spaces to write before the next token.
+    pending: u64
+    /// The end of the last chain that broke, or `OUTSIDE`.
+    last_broken: u64
+}
+
+/// Lines inside it start at `indent`, up to the token `end`.
+@derive(Copy)
+priv struct Frame {
+    indent: u64
+    end: u64
+}
+
+/// The code in `text`, laid out.
+priv fn layout(text: str) -> str fails { blood.Rejected } {
+    let s = read_syntax(text)?
+    let count = s.tokens.len()
+    let list = [is_opener(s.tokens[i].kind) && is_list(s, i) for i in 0..count]
+    let gaps = read_gaps(text, s, list)
+    let start = code_start(text)
+    let page = Page {
+        split: [false for _ in 0..count],
+        broken: [OUTSIDE for _ in 0..count],
+        frames: [Frame { indent: 0, end: OUTSIDE }],
+        out: text[..start].clone(),
+        column: 0,
+        pending: 0,
+        last_broken: OUTSIDE,
+        s,
+        gaps,
+        list,
+    }
+    if text[..start].contains("#!") { Page.end_line(mut page, 0, page.gaps[0].blank_line) }
+    let chain = 0
+    for i in 0..count {
+        Page.write_gap(mut page, i)
+        while chain < page.s.chains.len() && page.s.chains[chain].start == i {
+            Page.lay_chain(mut page, chain)
+            chain += 1
+        }
+        if is_opener(page.s.tokens[i].kind) { Page.lay_bracket(mut page, i) }
+        let token = page.s.tokens[i].text.clone()
+        Page.write(mut page, token)
+        if page.split[i] {
+            let indent = page.indent() + INDENT
+            page.frames.push(Frame { indent, end: page.s.partner[i] })
+        }
+    }
+    page.out
+}
+
+/// Whether commas separate what is in a bracket. One item has none, but the bracket can still say.
+priv fn is_list(s: Syntax, open: u64) -> bool {
+    if s.comma_free[open] || s.whole[open] { return false }
+    let commas = false
+    let i = open + 1
+    while i < s.partner[open] {
+        if is_punct(s, i, .Semi) { return false }
+        if is_punct(s, i, .Comma) && !s.joined[i + 1] { commas = true }
+        i = if is_opener(s.tokens[i].kind) { s.partner[i] } else { i + 1 }
+    }
+    commas || is_punct(s, open, .LBracket) || (is_punct(s, open, .LParen) && is_call(s, open))
+}
+
+priv fn read_gaps(text: str, s: Syntax, list: Vec<bool>) -> Vec<Gap> {
+    let gaps: Vec<Gap> = []
+    let from = code_start(text)
+    let line_ends: u64 = 0
+    for i in 0..s.tokens.len() {
+        let token = s.tokens[i]
+        let to = token.span.lo.to_u64()
+        let comments = comments_between(text, from, to)
+        let after_comments = if comments.len() > 0 { line_end(text, comments[comments.len() - 1].at) } else { from }
+        let blank_line = line_breaks(text, after_comments, to) > 1
+        let separates = is_separator(s, i)
+        let ends_line = i > 0 && (comments.len() > 0 || line_must_end(s, list, i, separates))
+        if ends_line { line_ends += 1 }
+        gaps.push(Gap { comments, ends_line, separates, blank_line, line_ends })
+        from = token.span.hi.to_u64()
+    }
+    gaps
+}
+
+priv fn is_separator(s: Syntax, i: u64) -> bool {
+    if i == 0 || s.joined[i] || is_closer(s.tokens[i].kind) || is_start(s, i) { return false }
+    match s.tokens[i - 1].kind {
+        .Punct { p: .LParen | .LBracket | .LBrace | .Colon | .Assign | .Arrow } => false
+        .Punct { p: .Comma | .Semi } => true
+        _ => s.tokens[i].newline
+    }
+}
+
+/// The token is the first of what is in a bracket.
+priv fn is_start(s: Syntax, i: u64) -> bool { s.parent[i] != OUTSIDE && s.contents[s.parent[i]] == i }
+
+/// The author's line breaks that stay: those that separate statements, and those that split a bracket. A block splits
+/// if its author started a line after the brace, and any other bracket if there is a comma after its last item.
+priv fn line_must_end(s: Syntax, list: Vec<bool>, i: u64, separates: bool) -> bool {
+    let token = s.tokens[i]
+    if token.kind is .Doc || s.tokens[i - 1].kind is .Doc { return true }
+    if s.after_attribute[i] { return token.newline }
+    if is_closer(token.kind) {
+        let open = s.partner[i]
+        return is_punct(s, i - 1, .Comma) && list[open] && !is_single_tuple(s, open)
+    }
+    let open = s.parent[i]
+    if is_start(s, i) { return is_punct(s, open, .LBrace) && (token.newline || s.tokens[open + 1].newline) }
+    separates && token.newline && (open == OUTSIDE || is_punct(s, open, .LBrace) || !is_punct(s, i - 1, .Comma))
+}
+
+/// `(a,)`, where the comma is what makes it a tuple.
+priv fn is_single_tuple(s: Syntax, open: u64) -> bool {
+    if !is_punct(s, open, .LParen) || is_call(s, open) { return false }
+    let i = open + 1
+    while !is_punct(s, i, .Comma) || s.joined[i + 1] {
+        i = if is_opener(s.tokens[i].kind) { s.partner[i] } else { i + 1 }
+    }
+    i + 1 == s.partner[open]
+}
+
+priv fn Page.indent(page: Page) -> u64 { page.frames[page.frames.len() - 1].indent }
+
+priv fn Page.write(mut page: Page, text: str) {
+    for _ in 0..page.pending { page.out.push(" ") }
+    page.pending = 0
+    page.out.push(text)
+    page.column = match std.bytes.rfind_byte(text, '\n') {
+        .Some(at) => text[at + 1..].char_count()
+        .None => page.column + text.char_count()
+    }
+}
+
+priv fn Page.end_line(mut page: Page, indent: u64, blank_line: bool) {
+    page.out.push(if blank_line { "\n\n" } else { "\n" })
+    page.column = indent
+    page.pending = indent
+}
+
+/// The line ends in this gap, as things stand.
+priv fn Page.breaks(page: Page, i: u64) -> bool {
+    if page.gaps[i].ends_line || page.broken[i] != OUTSIDE { return true }
+    if is_closer(page.s.tokens[i].kind) { return page.split[page.s.partner[i]] }
+    let open = page.s.parent[i]
+    if open == OUTSIDE {
+        page.gaps[i].separates
+    } else {
+        page.split[open] && (page.gaps[i].separates || is_start(page.s, i))
+    }
+}
+
+/// The item before this gap needs a comma, now that its bracket is split.
+priv fn Page.lacks_comma(page: Page, i: u64) -> bool {
+    let closes = is_closer(page.s.tokens[i].kind)
+    if !closes && !page.gaps[i].separates { return false }
+    let open = if closes { page.s.partner[i] } else { page.s.parent[i] }
+    open != OUTSIDE
+        && open + 1 < i
+        && page.split[open]
+        && page.list[open]
+        && !(page.s.tokens[i - 1].kind is .Punct { p: .Comma | .Range } | .Doc)
+}
+
+priv fn Page.write_gap(mut page: Page, i: u64) {
+    if page.lacks_comma(i) { Page.write(mut page, ",") }
+    let closes = is_closer(page.s.tokens[i].kind) && page.split[page.s.partner[i]]
+    while page.frames[page.frames.len() - 1].end < i {
+        page.last_broken = i - 1
+        let _ = page.frames.try_pop()
+    }
+    let chain_end = page.broken[i]
+    if chain_end != OUTSIDE && page.frames[page.frames.len() - 1].end != chain_end {
+        let indent = page.indent() + INDENT
+        page.frames.push(Frame { indent, end: chain_end })
+    }
+    let starts = i == 0 || is_start(page.s, i)
+    let inside = page.s.joined[i] && chain_end == OUTSIDE && !page.s.after_attribute[i]
+    let indent = page.indent() + (if inside { INDENT } else { 0 })
+    let comments = std.mem.take(mut page.gaps[i].comments)
+    for c in 0..comments.len() {
+        let comment = comments[c]
+        if !comment.own_line {
+            Page.write(mut page, " ")
+        } else if i > 0 || c > 0 {
+            Page.end_line(mut page, indent, comment.after_blank && !(starts && c == 0))
+        }
+        Page.write(mut page, comment.text)
+    }
+    if closes { let _ = page.frames.try_pop() }
+    let is_end = page.s.tokens[i].kind is .End
+    if is_end && page.out.len() == 0 { return }
+    let blank_line = page.gaps[i].blank_line && !closes && !is_end && !(starts && comments.len() == 0)
+    if is_end || comments.len() > 0 || page.breaks(i) {
+        Page.end_line(mut page, if closes { page.indent() } else { indent }, blank_line)
+    } else if spaced(page.s, i) {
+        Page.write(mut page, " ")
+    }
+}
+
+priv fn Page.lay_chain(mut page: Page, index: u64) {
+    let (start, end) = (page.s.chains[index].start, page.s.chains[index].end)
+    if page.stays_whole(page.s.chains[index]) { return }
+    for at in page.s.chains[index].breaks.clone() { page.broken[at] = end }
+}
+
+/// The chain needs no line of its own for each part. One that ends in braces lets those split.
+priv fn Page.stays_whole(page: Page, chain: Chain) -> bool {
+    let inside = page.gaps[chain.end].line_ends - page.gaps[chain.start].line_ends
+    let brace = page.last_brace(chain.end)
+    if !chain.yields || brace == OUTSIDE || brace < chain.breaks[chain.breaks.len() - 1] {
+        return inside == 0 && page.fits(chain.start, chain.end + 1, !chain.yields)
+    }
+    inside == page.line_ends_in(brace) && page.fits(chain.start, brace, true)
+}
+
+/// The opening brace whose half is the token `last`, or the end of the only item in the brackets that end there.
+/// `OUTSIDE` if there is none, or if it can't split when only the line is too long, or not without others.
+priv fn Page.last_brace(page: Page, last: u64) -> u64 {
+    let i = last
+    while is_punct(page.s, i, .RParen) || is_punct(page.s, i, .RBracket) {
+        if page.has_items(page.s.partner[i]) { return OUTSIDE }
+        i -= 1
+    }
+    let open = page.s.partner[i]
+    if is_punct(page.s, i, .RBrace) && open + 1 < i && page.s.ally[open] == OUTSIDE && !page.s.alone[open] {
+        open
+    } else {
+        OUTSIDE
+    }
+}
+
+/// The bracket holds more than one item.
+priv fn Page.has_items(page: Page, open: u64) -> bool {
+    for i in open + 1..page.s.partner[open] {
+        if page.s.parent[i] == open && page.gaps[i].separates { return true }
+    }
+    false
+}
+
+priv fn Page.lay_bracket(mut page: Page, open: u64) {
+    if page.split[open] || !page.must_split(open) { return }
+    let at = open
+    loop {
+        if page.s.partner[at] > at + 1 { page.split[at] = true }
+        at = page.s.ally[at]
+        if at == open || at == OUTSIDE { return }
+    }
+}
+
+priv fn Page.must_split(page: Page, open: u64) -> bool {
+    if page.s.whole[open] || page.hugs(open) { return false }
+    if page.line_ends_in(open) > 0 { return true }
+    // `if a` of several lines, and then its block.
+    if is_punct(page.s, open, .LBrace) && open == page.last_broken + 1 { return true }
+    let end = page.s.partner[open]
+    let reach = page.s.reach[open]
+    if page.s.ally[open] != OUTSIDE && page.gaps[reach].line_ends > page.gaps[open].line_ends { return true }
+    if page.s.alone[open] { return !page.fits(open, end, true) }
+    page.can_split(open) && !page.fits(open, std.num.max(reach, end), false)
+}
+
+priv fn Page.line_ends_in(page: Page, open: u64) -> u64 {
+    page.gaps[page.s.partner[open]].line_ends - page.gaps[open].line_ends
+}
+
+/// Only the braces that end the bracket need several lines, as in `f(a, { x => ...`, so they alone get them.
+priv fn Page.hugs(page: Page, open: u64) -> bool {
+    let brace = page.last_brace(page.s.partner[open] - 1)
+    if is_punct(page.s, open, .LBrace) || brace == OUTSIDE { return false }
+    if page.line_ends_in(open) > 0 {
+        if page.line_ends_in(brace) != page.line_ends_in(open) { return false }
+    } else if page.has_items(open) {
+        return false
+    }
+    page.fits(open, brace, true)
+}
+
+/// The token opens a bracket with nothing in it.
+priv fn is_empty(s: Syntax, i: u64) -> bool { is_opener(s.tokens[i].kind) && s.partner[i] == i + 1 }
+
+/// The line has room from the token `from`, whose gap is written, up to `reach`. Unless `only` that far, it also has
+/// room for what follows, on to where the line can next end.
+priv fn Page.fits(page: Page, from: u64, reach: u64, only: bool) -> bool {
+    let column = page.column
+    let i = from
+    loop {
+        let text: view str = page.s.tokens[i].text
+        if text.contains("\n") { return column + text[..line_end(text, 0)].char_count() <= WIDTH }
+        column += text.char_count()
+        if column > WIDTH { return false }
+        if page.s.tokens[i].kind is .End
+            || (i > from && i >= reach && (if only { !is_empty(page.s, i) } else { page.can_split(i) })) {
+            return true
+        }
+        i += 1
+        if page.breaks(i) { return !page.lacks_comma(i) || column < WIDTH }
+        if spaced(page.s, i) { column += 1 }
+    }
+}
+
+/// Splitting the bracket would make the line shorter by more than a word or two.
+priv fn Page.can_split(page: Page, open: u64) -> bool {
+    let s: view Syntax = page.s
+    if !is_opener(s.tokens[open].kind) || is_empty(s, open) || s.whole[open] { return false }
+    let width: u64 = 0
+    for i in open..s.partner[open] {
+        if is_punct(s, i, .LBrace) && !is_empty(s, i) { return true }
+        width += s.tokens[i].text.len()
+    }
+    width > SHORT
+}

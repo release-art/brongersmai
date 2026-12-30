@@ -1,0 +1,298 @@
+/// What Blood's parser knows about each token that its spelling doesn't say.
+namespace blood_style
+
+/// Each list has an entry for every token. A gap goes by the token after it.
+priv struct Syntax {
+    tokens: Vec<blood.LexToken>
+    /// The token that holds each byte of the text.
+    token_at: Vec<u64>
+    /// For a bracket, its other half. For any other token, itself.
+    partner: Vec<u64>
+    /// The opening bracket around the token, or `OUTSIDE`. A bracket is not inside itself.
+    parent: Vec<u64>
+    /// The gap is inside an expression, a type or a declaration, so it doesn't separate two of them.
+    joined: Vec<bool>
+    /// Attached to what follows, as the first token of `-x` and the bracket of `Vec<u8>`.
+    prefix: Vec<bool>
+    /// Attached to what comes before, as the brackets of `x[0]` and `Vec<u8>`.
+    suffix: Vec<bool>
+    /// A name here, though elsewhere the word may mean something to Blood.
+    name: Vec<bool>
+    /// The gap is after an attribute, where the author decides whether the line ends.
+    after_attribute: Vec<bool>
+    /// Where the contents of a bracket start: for `{ x => ...`, after the arrow.
+    contents: Vec<u64>
+    /// Splitting the bracket adds no comma, as it holds a comprehension.
+    comma_free: Vec<bool>
+    /// The bracket never splits to make a line shorter: it holds an index, or the type of a slice.
+    whole: Vec<bool>
+    /// The bracket splits only if it is too long itself, whatever comes after it, as in a pattern.
+    alone: Vec<bool>
+    /// The line must fit up to this token, or the bracket splits, even if a later one could split instead.
+    reach: Vec<u64>
+    /// The next of the brackets that split together, as those of `if` and `else` do, or `OUTSIDE`.
+    ally: Vec<u64>
+    chains: Vec<Chain>
+}
+
+priv const OUTSIDE: u64 = 0xffff_ffff
+
+/// Where a line may break without a bracket: before each of `breaks`, or before none.
+priv struct Chain {
+    start: u64
+    end: u64
+    breaks: Vec<u64>
+    /// What the chain ends with may split instead, if that is a bracket.
+    yields: bool
+}
+
+priv fn read_syntax(text: str) -> Syntax fails { blood.Rejected } {
+    let tree = blood.parse(text)?
+    let tokens = blood.parse_lex(text)?
+    let count = tokens.len()
+    let s = Syntax {
+        token_at: [0 for _ in 0..text.len() + 1],
+        partner: [i for i in 0..count],
+        parent: [OUTSIDE for _ in 0..count],
+        joined: [false for _ in 0..count],
+        prefix: [false for _ in 0..count],
+        suffix: [false for _ in 0..count],
+        name: [false for _ in 0..count],
+        after_attribute: [false for _ in 0..count],
+        contents: [i + 1 for i in 0..count],
+        comma_free: [false for _ in 0..count],
+        whole: [false for _ in 0..count],
+        alone: [false for _ in 0..count],
+        reach: [0 for _ in 0..count],
+        ally: [OUTSIDE for _ in 0..count],
+        chains: [],
+        tokens,
+    }
+    match_brackets(mut s)
+    for item in tree.items { read_item(tree, item, mut s) }
+    for member in tree.members { read_item(tree, member, mut s) }
+    for ty in tree.types { read_type(tree, ty, mut s) }
+    for pat in tree.pats { read_pattern(tree, pat, mut s) }
+    let in_chain: Vec<bool> = [false for _ in 0..tree.exprs.len()]
+    // A parent comes after its children, and the outermost of a chain takes in the rest.
+    for back in 1..tree.exprs.len() + 1 {
+        read_expr(tree, tree.exprs.len() - back, mut in_chain, mut s)
+    }
+    s.chains.sort_by { a, b => a.start.cmp(b.start).then(b.end.cmp(a.end)) }
+    s
+}
+
+priv fn match_brackets(mut s: Syntax) {
+    let open: Vec<u64> = []
+    for i in 0..s.tokens.len() {
+        for at in s.tokens[i].span.lo.to_u64()..s.tokens[i].span.hi.to_u64() { s.token_at[at] = i }
+        if is_closer(s.tokens[i].kind) {
+            let opener = open.pop() ?? OUTSIDE
+            s.partner[i] = opener
+            s.partner[opener] = i
+        }
+        s.parent[i] = if open.len() > 0 { open[open.len() - 1] } else { OUTSIDE }
+        if is_opener(s.tokens[i].kind) { open.push(i) }
+    }
+}
+
+priv fn is_opener(kind: blood.Tok) -> bool { kind is .Punct { p: .LParen | .LBracket | .LBrace } }
+
+priv fn is_closer(kind: blood.Tok) -> bool { kind is .Punct { p: .RParen | .RBracket | .RBrace } }
+
+priv fn is_punct(s: Syntax, i: u64, want: blood.Punct) -> bool {
+    i < s.tokens.len() && (match s.tokens[i].kind { .Punct { p } => p == want, _ => false })
+}
+
+priv fn first_of(s: Syntax, span: blood.TextSpan) -> u64 { s.token_at[span.lo.to_u64()] }
+
+priv fn last_of(s: Syntax, span: blood.TextSpan) -> u64 { s.token_at[span.hi.to_u64() - 1] }
+
+/// The smallest whole that holds both tokens: a span leaves out the parentheses round an expression.
+priv fn widen(s: Syntax, from: u64, to: u64) -> (u64, u64) {
+    let (first, last) = (from, to)
+    while s.parent[first] != s.parent[last] {
+        // Of two brackets, the inner one starts later.
+        let left = s.parent[first]
+        let right = s.parent[last]
+        if right == OUTSIDE || (left != OUTSIDE && left > right) { first = left } else { last = s.partner[right] }
+    }
+    (first, last)
+}
+
+/// The next token at the same level, past the contents of a bracket.
+priv fn step(s: Syntax, i: u64) -> u64 { if is_opener(s.tokens[i].kind) { s.partner[i] } else { i + 1 } }
+
+/// Everything from one token to another belongs together, but for what is in brackets there.
+priv fn join(from: u64, to: u64, mut s: Syntax) {
+    let (i, last) = widen(s, from, to)
+    while i < last {
+        let next = step(s, i)
+        if next == i + 1 { s.joined[next] = true }
+        i = next
+    }
+}
+
+priv fn join_span(span: blood.TextSpan, mut s: Syntax) { join(first_of(s, span), last_of(s, span), mut s) }
+
+priv fn add_chain(from: u64, to: u64, breaks: Vec<u64>, yields: bool, mut s: Syntax) {
+    let (start, end) = widen(s, from, to)
+    let sorted = breaks.clone()
+    sorted.sort()
+    s.chains.push(Chain { start, end, breaks: sorted, yields })
+}
+
+/// The brackets of type arguments and parameters, from the first one.
+priv fn mark_angles(open: u64, mut s: Syntax) {
+    if s.prefix[open] || !is_punct(s, open, .Lt) { return }
+    let depth: i64 = 0
+    let i = open
+    loop {
+        if s.tokens[i].kind is .Punct { p } {
+            if p is .Lt {
+                depth += 1
+                s.prefix[i] = true
+                s.suffix[i] = true
+            } else if p is .Gt | .Ge | .Shr {
+                depth -= if p is .Shr { 2 } else { 1 }
+                s.suffix[i] = true
+            }
+        }
+        if depth <= 0 { return }
+        i = step(s, i)
+    }
+}
+
+/// The pipes round the parameters of a closure or its type, given its first token and where its last parameter ends.
+priv fn mark_pipes(open: u64, last: u64, mut s: Syntax) {
+    if !is_punct(s, open, .Pipe) { return }
+    s.prefix[open] = true
+    s.suffix[if is_punct(s, last + 1, .Comma) { last + 2 } else { last + 1 }] = true
+}
+
+priv fn read_attributes(attributes: Vec<blood.SurfaceAttr>, mut s: Syntax) {
+    for attribute in attributes {
+        join_span(attribute.span, mut s)
+        s.after_attribute[last_of(s, attribute.span) + 1] = true
+    }
+}
+
+priv fn read_generics(generics: Vec<blood.SurfaceGeneric>, mut s: Syntax) {
+    if generics.len() > 0 { mark_angles(first_of(s, generics[0].span) - 1, mut s) }
+}
+
+priv fn read_params(tree: blood.Surface, params: Vec<blood.SurfaceParam>, mut s: Syntax) {
+    for param in params {
+        read_attributes(param.attrs, mut s)
+        let last = match param.default {
+            .Some(e) => tree.exprs[e.index()].span,
+            .None => tree.types[param.ty.index()].span,
+        }
+        join(first_of(s, param.span), last_of(s, last), mut s)
+    }
+}
+
+priv fn read_fields(tree: blood.Surface, fields: Vec<blood.SurfaceField>, mut s: Syntax) {
+    for field in fields {
+        read_attributes(field.attrs, mut s)
+        let last = match field.default {
+            .Some(e) => tree.exprs[e.index()].span,
+            .None => tree.types[field.ty.index()].span,
+        }
+        join(first_of(s, field.span), last_of(s, last), mut s)
+    }
+}
+
+priv fn read_item(tree: blood.Surface, item: blood.SurfaceItem, mut s: Syntax) {
+    join_span(item.span, mut s)
+    read_attributes(item.attrs, mut s)
+    read_generics(item.generics, mut s)
+    let last = last_of(s, item.span)
+    // `@intrinsic("name")` takes no comma.
+    if item.intrinsic is .Some(_) { s.whole[s.partner[if is_punct(s, last, .Semi) { last - 1 } else { last }]] = true }
+    match item.kind {
+        .Fn { generics, params, body, .. } => {
+            read_generics(generics, mut s)
+            read_params(tree, params, mut s)
+            read_clauses(item, first_of(s, tree.exprs[body.index()].span), mut s)
+        }
+        .Sig { generics, params, .. } => {
+            read_generics(generics, mut s)
+            read_params(tree, params, mut s)
+            read_clauses(item, last + 1, mut s)
+        }
+        .Test { params, body, .. } => {
+            read_params(tree, params, mut s)
+            read_clauses(item, first_of(s, tree.exprs[body.index()].span), mut s)
+        }
+        .Layer { params, .. } => {
+            read_params(tree, params, mut s)
+            read_clauses(item, s.partner[last], mut s)
+        }
+        .Trait { generics, .. } | .Impl { generics, .. } | .DerivedImpl { generics, .. } => read_generics(generics, mut s)
+        .Struct { fields } => read_fields(tree, fields, mut s)
+        .Enum { variants } => for variant in variants {
+            join_span(variant.span, mut s)
+            read_attributes(variant.attrs, mut s)
+            read_fields(tree, variant.fields, mut s)
+        }
+        .Const | .Service | .LayerLet | .Bundle | .Alias | .Cleanup => ()
+    }
+}
+
+/// Each clause of a function gets its own line, or none does. The parameters split only if they don't fit without them.
+priv fn read_clauses(item: blood.SurfaceItem, body: u64, mut s: Syntax) {
+    let breaks: Vec<u64> = []
+    let i = first_of(s, item.span)
+    let params = OUTSIDE
+    while i < body {
+        if is_punct(s, i, .LParen) && params == OUTSIDE && !s.after_attribute[s.partner[i] + 1] { params = i }
+        let clause = s.tokens[i].kind is .Context { k: .Needs | .Fails } | .Keyword { k: .Requires | .Ensures }
+        if clause && params != OUTSIDE { breaks.push(i) }
+        i = step(s, i)
+    }
+    if breaks.len() > 0 { add_chain(breaks[0] - 1, body - 1, breaks, false, mut s) }
+    if params != OUTSIDE { s.reach[params] = if breaks.len() > 0 { breaks[0] - 1 } else { body - 1 } }
+}
+
+/// What is in a string's `${...}` is not laid out.
+priv fn in_string(s: Syntax, span: blood.TextSpan) -> bool { s.tokens[first_of(s, span)].span.lo != span.lo }
+
+priv fn read_type(tree: blood.Surface, ty: blood.SurfaceType, mut s: Syntax) {
+    if in_string(s, ty.span) { return }
+    join_span(ty.span, mut s)
+    let first = first_of(s, ty.span)
+    match ty.kind {
+        .Path { args, .. } => if args.len() > 0 {
+            mark_angles(first_of(s, tree.types[args[0].index()].span) - 1, mut s)
+        }
+        .Simd | .Buf => mark_angles(first + 1, mut s)
+        .Closure { params, .. } => if params.len() > 0 {
+            mark_pipes(first, last_of(s, tree.types[params[params.len() - 1].ty.index()].span), mut s)
+        }
+        .Slice | .Array => s.whole[first] = true
+        .Unit | .Tuple | .Fn | .View | .Splice | .Any => ()
+    }
+}
+
+priv fn read_pattern(tree: blood.Surface, pat: blood.SurfacePat, mut s: Syntax) {
+    if in_string(s, pat.span) { return }
+    join_span(pat.span, mut s)
+    match pat.kind {
+        .Lit => for i in first_of(s, pat.span)..last_of(s, pat.span) {
+            if is_punct(s, i, .Minus) { s.prefix[i] = true }
+        }
+        .Or { alts } => {
+            let breaks = [last_of(s, tree.pats[alts[i].index()].span) + 1 for i in 0..alts.len() - 1]
+            let first = first_of(s, pat.span)
+            let last = last_of(s, pat.span)
+            let round = if is_punct(s, first, .LParen) && s.partner[first] == last { 1 } else { 0 }
+            add_chain(first + round, last - round, breaks, false, mut s)
+        }
+        .Variant | .Tuple | .QuoteVariant => {
+            let open = s.partner[last_of(s, pat.span)]
+            s.alone[open] = true
+        }
+        .Wildcard | .Name | .Splice => ()
+    }
+}

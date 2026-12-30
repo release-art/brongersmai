@@ -1,0 +1,166 @@
+/// The part of `Syntax` that expressions decide.
+namespace blood_style
+
+/// Where an expression starts and ends, without the parentheses round it.
+priv fn bare(s: Syntax, expr: blood.SurfaceExpr) -> (u64, u64) {
+    let (first, last) = (first_of(s, expr.span), last_of(s, expr.span))
+    if expr.kind is .Tuple | .Lit { return (first, last) }
+    while is_punct(s, first, .LParen) && s.partner[first] == last && first + 1 < last {
+        first += 1
+        last -= 1
+    }
+    (first, last)
+}
+
+/// `in_chain` says which expressions belong to a chain that is already known.
+priv fn read_expr(tree: blood.Surface, id: u64, mut in_chain: Vec<bool>, mut s: Syntax) {
+    let expr = tree.exprs[id]
+    if in_string(s, expr.span) { return }
+    let (first, last) = bare(s, expr)
+    match expr.kind {
+        // The rest of the block is part of these, and holds statements of its own.
+        .Let { value, .. } => join(first, last_of(s, tree.exprs[value.index()].span), mut s)
+        .LetPat { value, otherwise, .. } => {
+            join(first, last_of(s, tree.exprs[(otherwise ?? value).index()].span), mut s)
+        }
+        .Defer { action, .. } | .Errdefer { action, .. } => {
+            join(first, last_of(s, tree.exprs[action.index()].span), mut s)
+        }
+        .Block => ()
+        _ => join(first, last, mut s)
+    }
+    match expr.kind {
+        .Unary => s.prefix[first] = true
+        .Lit => if is_punct(s, first, .Minus) { s.prefix[first] = true }
+        .Path => for i in first..last + 1 { s.name[i] = true }
+        .Binary { op, .. } => if !in_chain[id] && !is_comparison(op) { read_operators(tree, id, mut in_chain, mut s) }
+        .Default { fallback, .. } => if !in_chain[id] { read_fallbacks(tree, id, mut in_chain, mut s) }
+        .Call { type_args, .. } | .Applied { type_args, .. } | .DotCall { type_args, .. } => {
+            read_type_args(tree, type_args, mut s)
+            if !in_chain[id] { read_calls(tree, id, mut in_chain, mut s) }
+        }
+        .Index | .ByteSlice => {
+            s.suffix[s.partner[last]] = true
+            s.whole[s.partner[last]] = true
+        }
+        .Comprehension => s.comma_free[first] = true
+        .Closure { params, .. } => read_closure(tree, params, first, mut s)
+        .If => if !in_chain[id] { read_branches(tree, id, mut in_chain, mut s) }
+        .Match { arms, .. } | .Try { arms, .. } => for arm in arms { read_arm(tree, arm, mut s) }
+        .QuoteMatch { arms, .. } => for arm in arms { if arm is .Arm { arm } { read_arm(tree, arm, mut s) } }
+        _ => ()
+    }
+}
+
+priv fn is_comparison(op: std.meta.BinOp) -> bool { op is .Eq | .Ne | .Lt | .Le | .Gt | .Ge }
+
+priv fn read_type_args(tree: blood.Surface, args: Vec<blood.SurfaceTyId>, mut s: Syntax) {
+    if args.len() > 0 { mark_angles(first_of(s, tree.types[args[0].index()].span) - 1, mut s) }
+}
+
+priv fn read_arm(tree: blood.Surface, arm: blood.SurfaceArm, mut s: Syntax) {
+    join(first_of(s, tree.pats[arm.pat.index()].span), last_of(s, tree.exprs[arm.body.index()].span), mut s)
+}
+
+/// How tightly an operator binds. Those of one kind break together.
+priv fn strength(op: std.meta.BinOp) -> u64 {
+    match op {
+        .Or => 0
+        .And => 1
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge => 2
+        .BitAnd | .BitOr | .BitXor => 3
+        .Shl | .Shr => 4
+        .Add | .Sub => 5
+        .Mul | .Div | .Rem => 6
+    }
+}
+
+/// `a && b && c`, which is two expressions.
+priv fn read_operators(tree: blood.Surface, id: u64, mut in_chain: Vec<bool>, mut s: Syntax) {
+    let (first, last) = bare(s, tree.exprs[id])
+    let breaks: Vec<u64> = []
+    let at = id
+    let binds: Option<u64> = .None
+    while tree.exprs[at].kind is .Binary { op, lhs, .. } && (binds ?? strength(op)) == strength(op) {
+        let operator = last_of(s, tree.exprs[lhs.index()].span) + 1
+        // In parentheses of its own, so a chain of its own.
+        if at != id && bare(s, tree.exprs[at]).0 != first_of(s, tree.exprs[at].span) { break }
+        // `x += 1` is an addition too.
+        if !touches(s, operator + 1) || !is_punct(s, operator + 1, .Assign) { breaks.push(operator) }
+        in_chain[at] = true
+        binds = .Some(strength(op))
+        at = lhs.index()
+    }
+    if breaks.len() > 0 { add_chain(first, last, breaks, true, mut s) }
+}
+
+/// `a ?? b ?? c`.
+priv fn read_fallbacks(tree: blood.Surface, id: u64, mut in_chain: Vec<bool>, mut s: Syntax) {
+    let (first, last) = bare(s, tree.exprs[id])
+    let breaks: Vec<u64> = []
+    let at = id
+    while tree.exprs[at].kind is .Default { operand, fallback } {
+        breaks.push(last_of(s, tree.exprs[operand.index()].span) + 1)
+        in_chain[at] = true
+        at = fallback.index()
+    }
+    add_chain(first, last, breaks, true, mut s)
+}
+
+/// `a.b().c().d()` breaks before `.c` and `.d`: where the result of a call is used.
+priv fn read_calls(tree: blood.Surface, id: u64, mut in_chain: Vec<bool>, mut s: Syntax) {
+    let (first, last) = bare(s, tree.exprs[id])
+    let breaks: Vec<u64> = []
+    let at = id
+    loop {
+        in_chain[at] = true
+        at = match tree.exprs[at].kind {
+            .DotCall { recv, .. } => {
+                let dot = last_of(s, tree.exprs[recv.index()].span) + 1
+                if s.tokens[dot - 1].kind is .Punct { p: .RParen | .RBracket | .RBrace | .Question } {
+                    breaks.push(dot)
+                }
+                recv.index()
+            }
+            .Call { callee, .. } => callee.index()
+            .Propagate { operand } => operand.index()
+            .Field { base, .. } | .Index { base, .. } => base.index()
+            _ => break
+        }
+    }
+    if breaks.len() > 1 { add_chain(first, last, breaks, true, mut s) }
+}
+
+priv fn read_closure(tree: blood.Surface, params: Vec<blood.SurfaceClosureParam>, first: u64, mut s: Syntax) {
+    if is_punct(s, first, .LBrace) {
+        let arrow = first + 1
+        while arrow < s.partner[first] && !is_punct(s, arrow, .FatArrow) { arrow = step(s, arrow) }
+        if arrow < s.partner[first] {
+            join(first + 1, arrow, mut s)
+            s.contents[first] = arrow + 1
+        }
+        return
+    }
+    if params.len() == 0 { return }
+    let param = params[params.len() - 1]
+    let last = match param.ty { .Some(ty) => tree.types[ty.index()].span, .None => param.span }
+    mark_pipes(first, last_of(s, last), mut s)
+}
+
+/// `if a { .. } else if b { .. } else { .. }`: its branches split together.
+priv fn read_branches(tree: blood.Surface, id: u64, mut in_chain: Vec<bool>, mut s: Syntax) {
+    let opens: Vec<u64> = []
+    let at = id
+    while tree.exprs[at].kind is .If { then_branch, else_branch, .. } {
+        in_chain[at] = true
+        opens.push(first_of(s, tree.exprs[then_branch.index()].span))
+        let .Some(other) = else_branch else { break }
+        if !(tree.exprs[other.index()].kind is .If) { opens.push(first_of(s, tree.exprs[other.index()].span)) }
+        at = other.index()
+    }
+    let end = s.partner[opens[opens.len() - 1]]
+    for i in 0..opens.len() {
+        s.reach[opens[i]] = end
+        s.ally[opens[i]] = opens[(i + 1) % opens.len()]
+    }
+}

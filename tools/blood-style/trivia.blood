@@ -1,0 +1,41 @@
+/// What lies between tokens: spaces, line breaks and comments.
+namespace blood_style
+
+/// `text` runs to the end of its line, without the spaces there.
+priv struct Comment {
+    at: u64
+    text: str
+    own_line: bool
+    after_blank: bool
+}
+
+/// Where the code starts, after a byte order mark and a `#!` line.
+priv fn code_start(text: str) -> u64 {
+    let from = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    if text[from..].starts_with("#!") { line_end(text, from) } else { from }
+}
+
+priv fn line_end(text: str, from: u64) -> u64 {
+    std.bytes.find_byte2(std.bytes.of_str(text), from, text.len(), '\n', '\r')
+}
+
+/// The comments in the space between two tokens.
+priv fn comments_between(text: str, from: u64, to: u64) -> Vec<Comment> {
+    let found: Vec<Comment> = []
+    let at = from
+    loop {
+        let start = std.text.find_byte_in(text, at, to, '/')
+        if start >= to { return found }
+        let end = line_end(text, start)
+        let breaks = line_breaks(text, at, start)
+        found.push(Comment {
+            at: start,
+            text: text[start..end].trim_end(),
+            own_line: breaks > 0 || start == 0,
+            after_blank: breaks > 1,
+        })
+        at = end
+    }
+}
+
+priv fn line_breaks(text: str, from: u64, to: u64) -> u64 { text[from..to].count("\n") }

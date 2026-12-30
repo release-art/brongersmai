@@ -1,0 +1,21 @@
+namespace shop
+@derive(Copy)
+priv struct Point<T: Copy> { pub x: T = 1, @skip
+ y: T }
+priv struct Unit { }
+enum Shape<T> { Circle { radius: u64 }, Square(T), @old Empty }
+trait Priced<T> { fn price(x: Self) -> T
+ fn tax(x: Self) -> u64 { 0 } }
+impl<T> Priced<T> for Point<T> { fn price(x: Self) -> u64 { 1 } }
+service Prices { fn find(sku: str) -> u64 fails { std.Missing } }
+layer Prices.Fixed(price: u64): Prices { let tax: u64 = 1
+ fn find(sku: str) -> u64 { price } }
+bundle Quiet = { Prices.Fixed }
+type Percent = u64 where self <= 100
+type Callback = |u64, str| -> u64
+test "a price is found" { let assert .Some(x) = find("a")
+ defer { close() }; errdefer { undo() }
+ assert x == 1 }
+fn external(x: u64) -> u64 = @intrinsic("external")
+test "a price is found every time"(x: u64,y: str) { assert x > 0 }
+test "a price is lost" (x: u64) { assert x > 0 }

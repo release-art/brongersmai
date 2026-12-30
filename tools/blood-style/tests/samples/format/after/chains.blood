@@ -1,0 +1,47 @@
+namespace shop
+fn total(shop: Shop, customer: Customer, day_of_the_week: u64) -> u64
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    let all = the_first_condition(shop) && the_second_condition(shop) && the_third_condition(shop)
+        || the_fourth_condition(x)
+    let sum = the_first_number(shop) * 2
+        + the_second_number(shop)
+        - (the_third_number(shop) + the_fourth_number(shop))
+        + 1
+    let found = the_first_lookup(shop, customer)
+        ?? the_second_lookup(shop, customer)
+        ?? the_third_lookup(shop, customer)
+        ?? 0
+    let names = shop.customers()
+        .filter { c => c.age > 30 }
+        .map { c => c.name.trim_end().to_owned() }
+        .collect()
+        .join(", ")
+    let kept = shop.customers().filter { c => c.age > 30 }
+    let opened = the_first_condition(shop, customer) && customers.any { c =>
+        c.age > the_oldest_age_that_we_have_ever_seen(c, d)
+    }
+    let kind = x is .AFirstVariant
+        | .ASecondVariant
+        | .AThirdVariantOfThis
+        | .AFourthVariantOfThis
+        | .AFifthVariantOfThis
+        | .Six
+    match kind {
+        Kind.TheFirstVariantOfThis | Kind.TheSecondVariantOfThis | Kind.TheThirdVariantOfThis | Kind.TheFourthOfThis => 1
+        _ => 2
+    }
+}
+fn short(a: u64) -> u64 requires a > 1 ensures result > 1 { a }
+fn more(x: u64) -> u64 {
+    let last = the_first_page(of_the_book)?
+        .chapters()
+        .first().the_paragraphs[a_page_number]
+        .the_words()
+        .longest()?
+        .letters()
+    let sum = with_a_first_part(x)
+        || (with_a_second_part(x) || with_a_third_part(x) || with_a_fourth_part(x))
+        || a_fifth(x, y)
+    last
+}
