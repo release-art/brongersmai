@@ -1,0 +1,146 @@
+[project]
+name = "brongersmai"
+dynamic = ["version"]
+description = "Python bindings for the Blood language"
+authors = [
+    {name = "Release.art Ltd"},
+]
+dependencies = []
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+readme = "README.md"
+keywords = ["blood", "bindings", "ffi", "extension-module"]
+classifiers = [
+    "Development Status :: 1 - Planning",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/release-art/brongersmai"
+Repository = "https://github.com/release-art/brongersmai"
+Issues = "https://github.com/release-art/brongersmai/issues"
+Changelog = "https://github.com/release-art/brongersmai/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.8.0",
+    "coverage[toml]",
+    "ruff>=0.17.5",
+    "pyright>=1.1.414",
+]
+
+[build-system]
+requires = ["pdm-backend"]
+build-backend = "pdm.backend"
+
+[tool.pdm]
+distribution = true
+
+# The version is the git tag (v1.2.3); no tag falls back to 0.0.0.
+[tool.pdm.version]
+source = "scm"
+tag_regex = '^v(?P<version>\d+\.\d+\.\d+.*)$'
+fallback_version = "0.0.0"
+
+[tool.pdm.scripts]
+test = {composite = ["pytest {args}", "coverage report --fail-under=100 --format=total"], help = "Run the tests in parallel and require 100% line and branch coverage"}
+lint = {composite = ["ruff check", "ruff format --check", "pyright"], help = "Lint with Ruff and type-check with Pyright (strict)"}
+autoformat = {composite = ["ruff format", "ruff check --fix"], help = "Format and auto-fix with Ruff"}
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+lint.select = [
+    # https://docs.astral.sh/ruff/rules/
+    "A",     # don't shadow builtins
+    "B",     # flake8-bugbear
+    "C",
+    "C4",    # comprehensions
+    "DTZ",   # datetimes without a timezone
+    "E",
+    "F",
+    "FURB",  # refurb: modern idioms
+    "G",     # logging format strings
+    "I",     # isort
+    "LOG",   # logging misuse
+    "N",     # pep8 naming
+    "PERF",  # perflint
+    "PGH",   # blanket type ignores
+    "PIE",   # needless code
+    "PTH",   # use pathlib
+    "RET",   # return statements
+    "RUF",   # ruff's own, unused noqa included
+    "T20",   # print()
+    "UP",    # pyupgrade
+    "W",     # pycodestyle
+]
+
+[tool.ruff.format]
+line-ending = "lf"
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]  # re-exports
+"tools/blood-cov/blood_cov.py" = ["T201"]  # a command-line script reports by printing
+
+[tool.ruff.lint.isort]
+order-by-type = true
+combine-as-imports = true
+force-wrap-aliases = true
+known-first-party = ["blood_cov", "brongersmai"]
+forced-separate = ["tests"]
+
+[tool.pyright]
+include = ["src", "tests", "tools"]
+extraPaths = ["tools/blood-cov"]
+pythonVersion = "3.11"
+venvPath = "."
+venv = ".venv"
+typeCheckingMode = "strict"
+reportDeprecated = "error"
+reportUnnecessaryTypeIgnoreComment = "error"
+
+[tool.pytest.ini_options]
+addopts = """\
+    --cache-clear \
+    --color=yes \
+    --cov \
+    --cov-config=pyproject.toml \
+    --cov-report=xml \
+    --cov-report=html \
+    --cov-report=term-missing:skip-covered \
+    -ra \
+    --tb=native \
+    --strict-markers \
+    --import-mode=importlib \
+    --numprocesses=auto \
+"""
+filterwarnings = ["error"]  # a warning fails the test run; see AGENTS.md
+python_files = ["test_*.py"]
+testpaths = ["tests", "tools"]
+pythonpath = ["tools/blood-cov"]
+
+[tool.coverage.run]
+branch = true
+source = ["src", "tools"]
+omit = ["*/tests/*"]
+
+[tool.coverage.report]
+precision = 3
+show_missing = true
+skip_covered = true
+skip_empty = true
+sort = "Name"

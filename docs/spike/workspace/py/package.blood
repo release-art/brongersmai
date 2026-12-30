@@ -1,0 +1,6 @@
+Package {
+    name: "py"
+    src: "."
+    caps: []
+    ffi: Ffi { symbols: ["bpy_*"] }
+}

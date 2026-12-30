@@ -1,0 +1,44 @@
+namespace py
+
+/// An argument that could not be converted.
+@derive(Show)
+pub struct BadArg { index: u64, reason: str }
+
+/// A plain value crossing the boundary. Conversion traits are pure; only `load`/`store` touch Python.
+pub enum Val { None, Int(i64), Str(str) }
+
+pub trait FromPy { fn from_val(move v: Val) -> Option<Self> }
+pub trait IntoPy { fn into_val(move v: Self) -> Val }
+
+impl FromPy for i64 { fn from_val(move v: Val) -> Option<i64> { match move v { .Int(n) => .Some(n), _ => .None } } }
+impl IntoPy for i64 { fn into_val(move v: i64) -> Val { Val.Int(v) } }
+impl FromPy for str { fn from_val(move v: Val) -> Option<str> { match move v { .Str(s) => .Some(s), _ => .None } } }
+impl IntoPy for str { fn into_val(move v: str) -> Val { Val.Str(v) } }
+
+priv fn load(h: u64) -> Val needs { Python } {
+    match Python.kind(h) {
+        1 => Val.Int(Python.as_i64(h))
+        2 => {
+            let out: Vec<u8> = Vec.filled(Python.str_len(h), 0u8)
+            let _ = Python.str_copy(h, mut out)
+            Val.Str(std.text.from_utf8(out) ?? "")
+        }
+        _ => Val.None
+    }
+}
+
+pub fn py.internal.arg<T: FromPy>(args: [u64], i: u64) -> T needs { Python } fails { BadArg } {
+    if i >= args.len() { fail BadArg { index: i, reason: "missing argument" } }
+    T.from_val(load(args[i])) ?? fail BadArg { index: i, reason: "wrong type" }
+}
+pub fn py.internal.ret<T: IntoPy>(move v: T) -> u64 needs { Python } {
+    match T.into_val(move v) {
+        .None => Python.none()
+        .Int(n) => Python.from_i64(n)
+        .Str(s) => Python.from_str(std.bytes.of_str(s))
+    }
+}
+pub fn py.internal.raise<E: Show>(e: E) -> u64 needs { Python } {
+    let text = "$e"
+    Python.raise(std.bytes.of_str(text))
+}
