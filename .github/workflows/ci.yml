@@ -44,7 +44,7 @@ jobs:
           pdm install --check -G dev
 
       - name: Cache the Blood compiler and source
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .blood/dist
