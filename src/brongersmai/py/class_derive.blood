@@ -10,7 +10,9 @@ pub fn derive_class(s: std.meta.Schema) -> std.meta.DerivePlan {
 priv struct Members {
     arms: Vec<std.meta.MatchArm>,
     fields: str,
+    field_hints: Vec<std.meta.Expr>,
     variants: str,
+    variant_hints: Vec<std.meta.Expr>,
 }
 
 priv fn class_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
@@ -21,7 +23,7 @@ priv fn class_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     let b = std.meta.builder(s)
     let self_t = std.meta.push_ty(mut b, .Named { def: s.target, args: [] })
     let v = std.meta.param(mut b, 0)
-    let members = Members { arms: [], fields: "", variants: "" }
+    let members = Members { arms: [], fields: "", field_hints: [], variants: "", variant_hints: [] }
     let copied = std.meta.declared_use(s, "py.internal.copied")?
     let instance = std.meta.declared_use(s, "py.internal.instance")?
     let (into_val, kept) = match info.shape {
@@ -92,7 +94,7 @@ priv fn class_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     if std.meta.attr_bool(attrs, "dict")? { put(mut head, ["__dict__"]) }
     if std.meta.attr_bool(attrs, "weakref")? { put(mut head, ["__weakref__"]) }
     put(mut head, [""])
-    let Members { arms, fields, variants } = members
+    let Members { arms, fields, field_hints, variants, variant_hints } = members
     let class_spec = std.meta.declared_use(s, "py.internal.class_spec")?
     let class_e = std.meta.str_lit(mut b, "$head$fields")
     let methods_e = std.meta.param(mut b, 0)
@@ -105,6 +107,10 @@ priv fn class_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     let arguments_e = std.meta.param(mut b, 1)
     let otherwise: std.meta.Expr = quote { $table::<$self_t>($operation_e, $arguments_e) }
     let items = entry_points(mut b, s, info.name, [], arms, otherwise, spec, [parameter("methods", str_t)])?
+    let all_hints = std.meta.declared_use(s, "py.internal.all_hints")?
+    let own = std.meta.param(mut b, 1)
+    let hints: std.meta.Expr = quote { $all_hints([..$field_hints], $own, [..$variant_hints]) }
+    items.push(hints_function(mut b, s, info.name, hints, [parameter("methods", str_t)])?)
 
     let path_e = std.meta.str_lit(mut b, info.path)
     let name_e = std.meta.str_lit(mut b, name)
@@ -115,8 +121,15 @@ priv fn class_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     items.push(trait_impl(std.meta.declared_use(s, "py.Holds")?, self_t, [("kept", kept)]))
     let from_val: std.meta.Expr = quote { $copied::<$self_t>($v)? }
     let want: std.meta.Expr = quote { $instance::<$self_t>() }
-    items.push(trait_impl(std.meta.declared_use(s, "py.FromPy")?, self_t, [("from_val", from_val), ("want", want)]))
-    items.push(trait_impl(std.meta.declared_use(s, "py.IntoPy")?, self_t, [("into_val", into_val)]))
+    let hint = std.meta.str_lit(mut b, "{${info.path}}")
+    items.push(
+        trait_impl(
+            std.meta.declared_use(s, "py.FromPy")?,
+            self_t,
+            [("from_val", from_val), ("want", want), ("hint", hint)],
+        ),
+    )
+    items.push(trait_impl(std.meta.declared_use(s, "py.IntoPy")?, self_t, [("into_val", into_val), ("hint", hint)]))
     std.meta.items(b, items)
 }
 
@@ -251,6 +264,7 @@ priv fn struct_field(
         let body: std.meta.Expr = quote { $ret::<$(f.ty)>($copy) }
         let number = add_with_value(mut b, s, self_t, [], false, body, mut members)?
         put(mut members.fields, ["getter", number, name.clone(), f.doc.trim(), "self", "", "/", ""])
+        members.field_hints.append_cloned([std.meta.str_lit(mut b, ""), hint_of_type(mut b, s, "result", f.ty)?])
     }
     if std.meta.attr_bool(f.attrs, "set")? {
         let arg = std.meta.declared_use(s, "py.internal.arg")?
@@ -265,6 +279,8 @@ priv fn struct_field(
         let steps: Vec<std.meta.Step> = [.Let { name: "py_to", ty: f.ty, value }]
         let number = add_with_value(mut b, s, self_t, steps, true, body, mut members)?
         put(mut members.fields, ["setter", number, name.clone(), f.doc.trim(), "self", "", name, "", "/", ""])
+        let none = std.meta.str_lit(mut b, "")
+        members.field_hints.append_cloned([none, hint_of_type(mut b, s, "argument", f.ty)?, none])
     }
 }
 
@@ -295,6 +311,7 @@ priv fn enum_repr(
     let body: std.meta.Expr = quote { $ret::<$str_t>($text) }
     let number = add_with_value(mut b, s, self_t, [], false, body, mut members)?
     put(mut members.fields, ["method", number, "__repr__", "__repr__(self, /)\n--\n\n", "self", "", "/", ""])
+    members.field_hints.append_cloned([std.meta.str_lit(mut b, ""), std.meta.str_lit(mut b, "str")])
 }
 
 /// The constant for a variant, in an enum without fields.
@@ -309,6 +326,7 @@ priv fn constant(
     let body = filling(mut b, s, self_t, [], made)?
     let number = add(mut b, mut members, body)
     put(mut members.fields, ["unit", number, variant_name(w)?, "", ""])
+    members.field_hints.push(hint_of_type(mut b, s, "result", self_t)?)
 }
 
 /// Run `steps`, and give the new instance, which comes after as many arguments, the value `made`.
@@ -362,7 +380,9 @@ priv fn subclass(
         let param = parameter(names[i], w.fields[i].ty)
         param.attrs = w.fields[i].attrs.clone()
         params.push(param)
+        members.variant_hints.push(hint_of_type(mut b, s, "argument", w.fields[i].ty)?)
     }
+    members.variant_hints.push(std.meta.str_lit(mut b, "typing.Self"))
     let Signature { text, spec } = signature("def", params)?
     put(mut members.variants, ["new", number, "__new__", "__new__($text)\n--\n\n"])
     members.variants.push(spec)
@@ -386,6 +406,7 @@ priv fn subclass(
         let matched = std.meta.match_expr(mut b, this, arms)
         let getter = add_with_value(mut b, s, self_t, [], false, matched, mut members)?
         put(mut members.variants, ["getter", getter, names[i].clone(), f.doc.trim(), "self", "", "/", ""])
+        members.variant_hints.append_cloned([std.meta.str_lit(mut b, ""), hint_of_type(mut b, s, "result", f.ty)?])
     }
 }
 

@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "word-count"
 version = "0.1.0"
 description = "Count words, in Blood"
+readme = "README.md"
 requires-python = ">=3.11"
 
 [tool.setuptools]
@@ -14,3 +15,23 @@ packages = []
 # One wheel for Python 3.11 and every later version.
 [tool.distutils.bdist_wheel]
 py-limited-api = "cp311"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.cibuildwheel]
+build = "cp311-*"
+skip = "*-musllinux_*"  # Blood needs glibc
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+before-all = "{package}/install-blood.sh /tmp/blood"
+environment = { PATH = "/tmp/blood:$PATH" }
+test-requires = "pytest"
+test-command = "pytest {package}/tests"
+
+[tool.cibuildwheel.linux]
+before-all = "dnf install --assumeyes clang && {package}/install-blood.sh /tmp/blood"
+
+[tool.cibuildwheel.macos.environment]
+PATH = "/tmp/blood:$PATH"
+MACOSX_DEPLOYMENT_TARGET = "15.0"  # the oldest that Blood supports

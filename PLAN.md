@@ -3,8 +3,8 @@
 Python bindings for [Blood](https://github.com/anomalyco/blood), aiming at feature parity with PyO3.
 
 Assessed 2026-12-29 against Blood `dev` at `44b0126` (latest release v0.0.26) and PyO3 0.30.1.
-**Evidence level: Phases 1 to 3 are built** with the v0.0.26 compiler and tested on macOS arm64, Linux x86-64 and Linux
-arm64. Phases 4 and 5 are still estimates.
+**Evidence level: Phases 1 to 4 are built** with the v0.0.26 compiler and tested on macOS arm64, Linux x86-64 and Linux
+arm64. Phase 5 is still an estimate.
 
 ## Verdict
 
@@ -174,16 +174,20 @@ layer Text.Live: Text { fn count(s: str, min_len: i64) -> i64 fails { TooLong } 
 - **Packaging.** A small setuptools `build_ext` subclass copies in the bridge sources, runs `blood build --emit staticlib` and passes
   the archive as `extra_objects`. A debug build (`--debug`) keeps Blood's symbols, for lldb and `blood-cov`. setuptools then supplies link flags, file naming, stable-ABI tags
   and wheels, and `cibuildwheel` works on top. No `maturin` equivalent is needed.
+- **Type stubs come from the types.** Each conversion has a `hint`, so a type converted by hand can give its own. The build
+  runs a small Blood program that prints them all with the spec, and Python writes the `.pyi` files. They go in a folder
+  with the extension's name, next to it: type checkers look there first, and Python skips it as it has no `__init__.py`.
 
 ### Defaults chosen
 
 - **Python 3.11+, stable ABI.** 3.11 is the first version whose stable ABI includes the buffer protocol.
   One wheel per platform.
 - **macOS arm64, Linux x86-64 and arm64.** These are the targets with both a release compiler and
-  `staticlib`. Wheels build with `BLOOD_CPU=generic`; Blood otherwise assumes recent CPUs.
+  `staticlib`. Every extension is built with `BLOOD_CPU=generic` unless the user sets it; Blood otherwise assumes recent CPUs.
 - **Wheels need macOS 15+ or glibc 2.27+.** These are Blood's own minimums.
-- **Apache-2.0.** Blood is MIT and its runtime is linked into every extension, so wheels must carry its
-  licence and third-party notices (Phase 4).
+- **Apache-2.0.** Blood is MIT and its runtime is linked into every extension, so the build puts its licence, its
+  third-party notices and our own licence next to the type stubs.
+- **The example is the template.** Copying `examples/word-count` replaces a generator. CI builds its wheels.
 - **Blood pinned to one exact version,** upgraded deliberately.
 
 ### Quality gates
@@ -289,7 +293,7 @@ errors, traps, GIL release.
 **3. Classes (about 1,200 lines). Done.** Fields, methods, protocols, GC, subclassing.
 *Done when* PyO3's guide examples for classes have working equivalents.
 
-**4. Distribution (about 400 lines).** Type stubs, CI wheels, project template.
+**4. Distribution (about 400 lines). Done.** Type stubs, CI wheels, project template.
 *Done when* a wheel built in CI imports on a clean machine without Blood.
 
 **5. Long tail, on demand.** Buffers and NumPy, free-threading, embedding, async, logging. Build each

@@ -110,20 +110,32 @@ pub struct Convert.Attrs {
         py.internal.is,
         py.internal.refuse,
         py.internal.pass_over,
+        Hints,
+        Shape,
+        py.internal.argument_part,
+        py.internal.shaped,
     ],
 )
 pub trait FromPy {
     fn from_val(move v: Val) -> Self fails { Mismatch }
     fn want() -> Want { .Value }
+    /// The type in Python, for the stubs, such as `"datetime.date"`.
+    fn hint(mut known: Hints) -> str { "object" }
 }
 
 /// A type that can be returned to Python.
 ///
 /// Derived for a struct, it makes a dict. Derived for an enum, it makes what [[FromPy]] reads, with a dict for named
 /// fields.
-@deriver(derive_into, attrs: Convert.Attrs, uses: [Val, py.internal.val, py.internal.entry])
+@deriver(
+    derive_into,
+    attrs: Convert.Attrs,
+    uses: [Val, py.internal.val, py.internal.entry, Hints, Shape, py.internal.result_part, py.internal.shaped],
+)
 pub trait IntoPy {
     fn into_val(move v: Self) -> Val
+    /// The type in Python, for the stubs, such as `"datetime.date"`.
+    fn hint(mut known: Hints) -> str { "typing.Any" }
 }
 
 priv fn signed(v: Val, low: i64, high: i64, name: str) -> i64 fails { Mismatch } {
@@ -149,34 +161,42 @@ priv fn unsigned(v: Val, high: u64, name: str) -> u64 fails { Mismatch } {
 
 impl FromPy for i8 {
     fn from_val(move v: Val) -> i8 fails { Mismatch } { signed(v, -128, 127, "i8")?.to_i8() }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl FromPy for i16 {
     fn from_val(move v: Val) -> i16 fails { Mismatch } { signed(v, -32768, 32767, "i16")?.to_i16() }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl FromPy for i32 {
     fn from_val(move v: Val) -> i32 fails { Mismatch } { signed(v, -2147483648, 2147483647, "i32")?.to_i32() }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl FromPy for i64 {
     fn from_val(move v: Val) -> i64 fails { Mismatch } { signed(v, std.i64.MIN, std.i64.MAX, "i64")? }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl FromPy for u8 {
     fn from_val(move v: Val) -> u8 fails { Mismatch } { unsigned(v, 255, "u8")?.to_u8() }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl FromPy for u16 {
     fn from_val(move v: Val) -> u16 fails { Mismatch } { unsigned(v, 65535, "u16")?.to_u16() }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl FromPy for u32 {
     fn from_val(move v: Val) -> u32 fails { Mismatch } { unsigned(v, 4294967295, "u32")?.to_u32() }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl FromPy for u64 {
     fn from_val(move v: Val) -> u64 fails { Mismatch } { unsigned(v, std.u64.MAX, "u64")? }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl FromPy for f64 {
@@ -191,6 +211,7 @@ impl FromPy for f64 {
             _ => fail Mismatch.Type("float")
         }
     }
+    fn hint(mut known: Hints) -> str { "float" }
 }
 
 impl FromPy for f32 {
@@ -198,24 +219,28 @@ impl FromPy for f32 {
         let wide: f64 = FromPy.from_val(move v)?
         wide.to_f32()
     }
+    fn hint(mut known: Hints) -> str { "float" }
 }
 
 impl FromPy for bool {
     fn from_val(move v: Val) -> bool fails { Mismatch } {
         match v { .Bool(b) => b, _ => fail Mismatch.Type("bool") }
     }
+    fn hint(mut known: Hints) -> str { "bool" }
 }
 
 impl FromPy for str {
     fn from_val(move v: Val) -> str fails { Mismatch } {
         match move v { .Str(s) => s, _ => fail Mismatch.Type("str") }
     }
+    fn hint(mut known: Hints) -> str { "str" }
 }
 
 impl FromPy for std.bytes.Bytes {
     fn from_val(move v: Val) -> std.bytes.Bytes fails { Mismatch } {
         match move v { .Bytes(b) => b, _ => fail Mismatch.Type("bytes") }
     }
+    fn hint(mut known: Hints) -> str { "bytes" }
 }
 
 impl<T: FromPy> FromPy for Option<T> {
@@ -234,11 +259,13 @@ impl<T: FromPy> FromPy for Option<T> {
     fn want() -> Want {
         match T.want() { .Value => .Value, _ => .Maybe({ => T.want() }) }
     }
+    fn hint(mut known: Hints) -> str { "${T.hint(mut known)} | None" }
 }
 
 impl<T: FromPy> FromPy for Box<T> {
     fn from_val(move v: Val) -> Box<T> fails { Mismatch } { Box.new(T.from_val(move v)?) }
     fn want() -> Want { T.want() }
+    fn hint(mut known: Hints) -> str { T.hint(mut known) }
 }
 
 impl<T: IntoPy> IntoPy for Box<T> {
@@ -246,68 +273,84 @@ impl<T: IntoPy> IntoPy for Box<T> {
         let box = move v
         T.into_val(box.take())
     }
+    fn hint(mut known: Hints) -> str { T.hint(mut known) }
 }
 
 impl IntoPy for () {
     fn into_val(move v: ()) -> Val { .None }
+    fn hint(mut known: Hints) -> str { "None" }
 }
 
 impl IntoPy for bool {
     fn into_val(move v: bool) -> Val { .Bool(v) }
+    fn hint(mut known: Hints) -> str { "bool" }
 }
 
 impl IntoPy for i8 {
     fn into_val(move v: i8) -> Val { .Int(v.to_i64()) }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl IntoPy for i16 {
     fn into_val(move v: i16) -> Val { .Int(v.to_i64()) }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl IntoPy for i32 {
     fn into_val(move v: i32) -> Val { .Int(v.to_i64()) }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl IntoPy for i64 {
     fn into_val(move v: i64) -> Val { .Int(v) }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl IntoPy for u8 {
     fn into_val(move v: u8) -> Val { .Uint(v.to_u64()) }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl IntoPy for u16 {
     fn into_val(move v: u16) -> Val { .Uint(v.to_u64()) }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl IntoPy for u32 {
     fn into_val(move v: u32) -> Val { .Uint(v.to_u64()) }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl IntoPy for u64 {
     fn into_val(move v: u64) -> Val { .Uint(v) }
+    fn hint(mut known: Hints) -> str { "int" }
 }
 
 impl IntoPy for f32 {
     fn into_val(move v: f32) -> Val { .Float(v.to_f64()) }
+    fn hint(mut known: Hints) -> str { "float" }
 }
 
 impl IntoPy for f64 {
     fn into_val(move v: f64) -> Val { .Float(v) }
+    fn hint(mut known: Hints) -> str { "float" }
 }
 
 impl IntoPy for str {
     fn into_val(move v: str) -> Val { .Str(v) }
+    fn hint(mut known: Hints) -> str { "str" }
 }
 
 impl IntoPy for std.bytes.Bytes {
     fn into_val(move v: std.bytes.Bytes) -> Val { .Bytes(v) }
+    fn hint(mut known: Hints) -> str { "bytes" }
 }
 
 impl<T: IntoPy> IntoPy for Option<T> {
     fn into_val(move v: Option<T>) -> Val {
         match move v { .Some(x) => T.into_val(move x), .None => .None }
     }
+    fn hint(mut known: Hints) -> str { "${T.hint(mut known)} | None" }
 }
 
 /// Data nested deeper than this is refused: it could contain itself.

@@ -88,18 +88,20 @@ priv fn fields_want(
     }
     let first: std.meta.Expr = quote { [..$names] }
     let second: std.meta.Expr = quote { [..$wants] }
-    want_of(mut b, s, variant, [first, second])?
+    positional_of(mut b, s, "py.Want", variant, [first, second])?
 }
 
-priv fn want_of(
+/// A variant of one of the bridge's enums, with these values.
+priv fn positional_of(
     mut b: std.meta.Builder,
     s: std.meta.Schema,
+    of: str,
     variant: str,
     move values: Vec<std.meta.Expr>,
 ) -> std.meta.Expr fails { std.meta.Refused } {
     std.meta.positional_variant(
         mut b,
-        std.meta.declared_use(s, "py.Want")?,
+        std.meta.declared_use(s, of)?,
         variant,
         [std.meta.FieldInit { name: "$i", value: values[i] } for i in 0..values.len()],
     )
@@ -135,7 +137,8 @@ priv fn from_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
     let parts = std.meta.local(mut b, "py_parts")
     let parts_t = std.meta.push_ty(mut b, .Named { def: part, args: [] })
     let steps: Vec<std.meta.Step> = [.Let { name: "py_parts", ty: parts_t, value: of }]
-    let (want, last) = match shape {
+    let hint_part = std.meta.declared_use(s, "py.internal.argument_part")?
+    let (want, last, shape_e) = match shape {
         .Struct { fields, .. } => {
             let keys = std.meta.attr_bool(std.meta.def_attrs(s, s.target), "keys")?
             let (variant, what) = if keys { ("Keys", "key") } else { ("Attributes", "attribute") }
@@ -143,6 +146,7 @@ priv fn from_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
             (
                 fields_want(mut b, s, fields, variant)?,
                 std.meta.push_expr(mut b, .StructInit { ty: s.target, type_args: [], fields: inits }),
+                named_shape(mut b, s, "${name}Like", fields, hint_part, keys)?,
             )
         }
         .Enum { variants, .. } => {
@@ -156,16 +160,22 @@ priv fn from_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
             let refuse = std.meta.declared_use(s, "py.internal.refuse")?
             let self_t = std.meta.push_ty(mut b, .Named { def: s.target, args: [] })
             let any = std.meta.declared_use(s, "py.internal.any")?
-            (quote { $any::<$self_t>($ways) }, quote { $refuse::<$self_t>($parts)? })
+            (
+                quote { $any::<$self_t>($ways) },
+                quote { $refuse::<$self_t>($parts)? },
+                enum_shape(mut b, s, variants, "Like", hint_part)?,
+            )
         }
         _ => fail refusal("", "`@derive(py.FromPy)` needs a `struct` or an `enum`")
     }
     let from_val = std.meta.seq(mut b, steps, last)
+    let hint = shape_hint(mut b, s, "Like", hint_part, shape_e)?
     std.meta.emit(
         b,
         [
             std.meta.ImplFn { name: "from_val", overflow: .Default, body: from_val },
             std.meta.ImplFn { name: "want", overflow: .Default, body: want },
+            std.meta.ImplFn { name: "hint", overflow: .Default, body: hint },
         ],
     )
 }
@@ -250,11 +260,14 @@ priv fn into_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
     let b = std.meta.builder(s)
     let v = std.meta.param(mut b, 0)
     let arms: Vec<std.meta.MatchArm> = []
-    match std.meta.def_info(s, s.target).shape {
+    let std.meta.DefInfo { name, shape, .. } = std.meta.def_info(s, s.target)
+    let hint_part = std.meta.declared_use(s, "py.internal.result_part")?
+    let shape_e = match shape {
         .Struct { fields, .. } => {
             let pattern = std.meta.push_pat(mut b, .Struct { ty: s.target, fields: bindings(mut b, fields) })
             let made = dict(mut b, s, fields)?
             arms.push(std.meta.arm(mut b, pattern, made))
+            named_shape(mut b, s, name, fields, hint_part, true)?
         }
         .Enum { variants, .. } => {
             for w in variants {
@@ -280,18 +293,25 @@ priv fn into_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
                 }
                 arms.push(std.meta.arm(mut b, pattern, made))
             }
+            enum_shape(mut b, s, variants, "", hint_part)?
         }
         _ => fail refusal("", "`@derive(py.IntoPy)` needs a `struct` or an `enum`")
     }
     let moved = std.meta.push_expr(mut b, .Move { value: v })
     let body = std.meta.match_expr(mut b, moved, arms)
-    std.meta.emit_one(b, "into_val", .Default, body)
+    let hint = shape_hint(mut b, s, "", hint_part, shape_e)?
+    std.meta.emit(
+        b,
+        [
+            std.meta.ImplFn { name: "into_val", overflow: .Default, body },
+            std.meta.ImplFn { name: "hint", overflow: .Default, body: hint },
+        ],
+    )
 }
 
 priv fn val_of(mut b: std.meta.Builder, s: std.meta.Schema, variant: str, value: std.meta.Expr) -> std.meta.Expr
     fails { std.meta.Refused } {
-    let val = std.meta.declared_use(s, "py.Val")?
-    std.meta.positional_variant(mut b, val, variant, [std.meta.FieldInit { name: "0", value }])
+    positional_of(mut b, s, "py.Val", variant, [value])?
 }
 
 /// A dict of the fields that [[bindings]] bound.
@@ -305,4 +325,71 @@ priv fn dict(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.F
         entries.push(quote { $entry::<$(fields[i].ty)>($name, move $(locals[i].value)) })
     }
     val_of(mut b, s, "Dict", quote { [..$entries] })?
+}
+
+/// The hint for the type, whose names in the stubs end in `suffix`. `part` makes the hint of a part.
+priv fn shape_hint(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    suffix: str,
+    part: std.meta.Def,
+    shape: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let std.meta.DefInfo { path, type_args, .. } = std.meta.def_info(s, s.target)
+    let shaped = std.meta.declared_use(s, "py.internal.shaped")?
+    let known = std.meta.param(mut b, 0)
+    let key = std.meta.str_lit(mut b, "$path$suffix")
+    let parameters: Vec<std.meta.Expr> = []
+    for ty in type_args { parameters.push(quote { $part::<$ty>() }) }
+    quote { $shaped(mut $known, $key, [..$parameters], $shape) }
+}
+
+/// The shape of a value that is one of these variants.
+priv fn enum_shape(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    variants: Vec<std.meta.Variant>,
+    suffix: str,
+    part: std.meta.Def,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let name = std.meta.def_info(s, s.target).name
+    let shapes: Vec<std.meta.Expr> = []
+    for w in variants {
+        shapes.push(
+            if w.fields.is_empty() {
+                let text = std.meta.str_lit(mut b, w.name)
+                positional_of(mut b, s, "py.Shape", "Literal", [text])?
+            } else if std.meta.is_positional(w.fields) {
+                let ty = unnamed(mut b, w.fields)
+                positional_of(mut b, s, "py.Shape", "Type", [quote { $part::<$ty>() }])?
+            } else {
+                // Only a struct is read by its keys.
+                named_shape(mut b, s, "$name${w.name}$suffix", w.fields, part, suffix.is_empty())?
+            },
+        )
+    }
+    let whole = std.meta.str_lit(mut b, "$name$suffix")
+    let all: std.meta.Expr = quote { [..$shapes] }
+    positional_of(mut b, s, "py.Shape", "Any", [whole, all])?
+}
+
+/// The shape of an object or a dict with these fields.
+priv fn named_shape(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    name: str,
+    fields: Vec<std.meta.Field>,
+    part: std.meta.Def,
+    keys: bool,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let names: Vec<std.meta.Expr> = []
+    let hints: Vec<std.meta.Expr> = []
+    for f in fields {
+        names.push(std.meta.str_lit(mut b, python_name(f)?))
+        hints.push(quote { $part::<$(f.ty)>() })
+    }
+    let name_e = std.meta.str_lit(mut b, name)
+    let names_e: std.meta.Expr = quote { [..$names] }
+    let hints_e: std.meta.Expr = quote { [..$hints] }
+    positional_of(mut b, s, "py.Shape", if keys { "Keys" } else { "Attributes" }, [name_e, names_e, hints_e])?
 }

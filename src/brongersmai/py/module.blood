@@ -21,12 +21,23 @@ pub struct Module.Attrs {
 
 /// Expose a `service` as a Python module, with a function for each operation.
 ///
-/// Writes `{T}.Py.dispatch`, which runs one operation, and `{T}.Py.spec`, which tells `shim.c` what to build.
+/// Writes `{T}.Py.dispatch`, which runs one operation, `{T}.Py.spec`, which tells `shim.c` what to build, and
+/// `{T}.Py.hints`, the types of that.
 @deriver(
     derive_module,
     attrs: Module.Attrs,
-    outputs: ["fn {T}.Py.dispatch", "fn {T}.Py.spec"],
-    uses: [Python, py.internal.arg, py.internal.ret, py.internal.raise, Raised],
+    outputs: ["fn {T}.Py.dispatch", "fn {T}.Py.spec", "fn {T}.Py.hints"],
+    uses: [
+        Python,
+        py.internal.arg,
+        py.internal.ret,
+        py.internal.raise,
+        Raised,
+        Hints,
+        py.internal.argument_hint,
+        py.internal.result_hint,
+        py.internal.all_hints,
+    ],
 )
 pub trait Module {}
 
@@ -42,10 +53,14 @@ pub trait Module {}
 @deriver(
     derive_methods,
     attrs: Module.Attrs,
-    outputs: ["fn {T}.Py.dispatch", "fn {T}.Py.spec"],
+    outputs: ["fn {T}.Py.dispatch", "fn {T}.Py.spec", "fn {T}.Py.hints"],
     uses: [
         Python,
         Raised,
+        Hints,
+        py.internal.argument_hint,
+        py.internal.result_hint,
+        py.internal.all_hints,
         Place,
         py.internal.arg,
         py.internal.ret,
@@ -446,6 +461,7 @@ priv fn service_plan(s: std.meta.Schema, methods: bool) -> std.meta.DerivePlan f
     let functions = ""
     let errors: Vec<std.meta.Def> = []
     let arms: Vec<std.meta.MatchArm> = []
+    let hints: Vec<std.meta.Expr> = []
     for k in 0..ops.len() {
         let op = ops[k]
         let kind = if methods { kind_of(s, op)? } else { "def" }
@@ -453,6 +469,7 @@ priv fn service_plan(s: std.meta.Schema, methods: bool) -> std.meta.DerivePlan f
         let Signature { text, spec } = signature(kind, op.sig.params)?
         put(mut functions, [kind.clone(), "$k", shown.clone(), "$shown($text)\n--\n\n${op.doc.trim()}"])
         functions.push(spec)
+        operation_hints(mut b, s, op, kind, mut hints)?
         let body = operation(mut b, s, op, kind, mut errors)?
         arms.push(numbered_arm(mut b, k, body))
     }
@@ -473,7 +490,78 @@ priv fn service_plan(s: std.meta.Schema, methods: bool) -> std.meta.DerivePlan f
     let target_t = std.meta.push_ty(mut b, .Named { def: s.target, args: [] })
     let spec_e = std.meta.str_lit(mut b, spec)
     let items = entry_points(mut b, s, name, [target_t], arms, zero, spec_e, [])?
+    let all_hints = std.meta.declared_use(s, "py.internal.all_hints")?
+    let hints_e: std.meta.Expr = quote { $all_hints([..$hints], "", []) }
+    items.push(hints_function(mut b, s, name, hints_e, [])?)
     std.meta.items(b, items)
+}
+
+/// Add the hints for an operation: one for each parameter in the spec, empty for the instance or class, and the result's.
+priv fn operation_hints(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    op: std.meta.OpSig,
+    kind: str,
+    mut hints: Vec<std.meta.Expr>,
+) fails { std.meta.Refused } {
+    for i in 0..op.sig.params.len() {
+        let p = op.sig.params[i]
+        if i == 0 && kind == "new" && p.name == "class" { continue }
+        let bound = i == 0 && kind != "new" && kind != "def"
+        let starred = std.meta.attr_bool(p.attrs, "args")? || std.meta.attr_bool(p.attrs, "kwargs")?
+        // Python wants the type of one argument, rather than of the `Vec` or `Map` with all of them.
+        let ty = match std.meta.ty_node(s, p.ty) {
+            .Named { args, .. } if starred && !args.is_empty() => args[args.len() - 1]
+            _ => p.ty
+        }
+        hints.push(if bound { std.meta.str_lit(mut b, "") } else { hint_of_type(mut b, s, "argument", ty)? })
+    }
+    let ty = op.sig.return_type
+    let name = op.sig.name
+    let own = kind == "new" || kind == "operator" && is_arithmetic(name, "i") && std.meta.ty_node(s, ty) is .Unit
+    let next = name == "__next__" || name == "__anext__"
+    hints.push(
+        if own {
+            std.meta.str_lit(mut b, "typing.Self")
+        } else if next && std.meta.instance_item(s, ty, "std.Option") is .Some(item) {
+            hint_of_type(mut b, s, "result", item)?
+        } else {
+            hint_of_type(mut b, s, "result", ty)?
+        },
+    )
+}
+
+/// The hint of a type, as an `argument` or a `result`.
+priv fn hint_of_type(mut b: std.meta.Builder, s: std.meta.Schema, use: str, ty: std.meta.Ty) -> std.meta.Expr
+    fails { std.meta.Refused } {
+    let hint = std.meta.declared_use(s, "py.internal.${use}_hint")?
+    let known = std.meta.param(mut b, 0)
+    quote { $hint::<$ty>(mut $known) }
+}
+
+/// `{T}.Py.hints`, the hints for all functions in the spec, in its order.
+priv fn hints_function(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    name: str,
+    body: std.meta.Expr,
+    more: Vec<std.meta.ParamSig>,
+) -> std.meta.Item fails { std.meta.Refused } {
+    let known = parameter(
+        "known",
+        std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "py.Hints")?, args: [] }),
+    )
+    known.convention = .Inout
+    let params: Vec<std.meta.ParamSig> = [known]
+    params.append_cloned(more)
+    .Fn {
+        name: "$name.Py.hints",
+        params,
+        return_type: std.meta.push_ty(mut b, .Str),
+        needs: [],
+        overflow: .Default,
+        body,
+    }
 }
 
 priv fn numbered_arm(mut b: std.meta.Builder, number: u64, body: std.meta.Expr) -> std.meta.MatchArm {
