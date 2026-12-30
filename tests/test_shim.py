@@ -1,4 +1,4 @@
-"""The gates for the C shim and the bridge's Blood code: `test_functions.py`, run again on instrumented builds."""
+"""The gates for the C shim and the bridge's Blood code: the extensions' tests, run again on instrumented builds."""
 
 import json
 import os
@@ -20,6 +20,7 @@ TESTS = (
     "-m",
     "pytest",
     "tests/test_functions.py",
+    "tests/test_objects.py",
     "-o",
     "addopts=",
     "--import-mode=importlib",
@@ -71,8 +72,15 @@ def test_the_sanitizers_find_nothing(build_samples: Build) -> None:
     real = Path(sys.base_prefix, "Resources/Python.app/Contents/MacOS/Python")
     environment |= {"__PYVENV_LAUNCHER__": sys.executable} if real.exists() else {}
     options = {"ASAN_OPTIONS": "detect_leaks=0:quarantine_size_mb=8", "PYTHONMALLOC": "malloc"}
-    # One test starts a Python of its own, without the library.
-    _run_the_tests(extensions, real if real.exists() else PYTHON, "-k", "not globally", **environment, **options)
+    # Two tests start a Python of their own, without the library.
+    _run_the_tests(
+        extensions,
+        real if real.exists() else PYTHON,
+        "-k",
+        "not globally and not first_import",
+        **environment,
+        **options,
+    )
 
 
 def test_every_line_of_the_bridge_in_blood_runs(
@@ -102,5 +110,5 @@ def test_every_line_of_the_bridge_in_blood_runs(
         for path, file in run.files.items():
             if path.parent == (folder / "py").resolve():
                 missed[path.name] = missed.get(path.name, file.missed) & file.missed
-    assert set(missed) == {"convert.blood", "module.blood"}
+    assert set(missed) == {"containers.blood", "convert.blood", "derive.blood", "module.blood", "object.blood"}
     assert not any(missed.values()), {name: sorted(lines) for name, lines in missed.items()}

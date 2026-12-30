@@ -1,0 +1,167 @@
+/// Python objects of any type, and what Python code does with them.
+///
+/// Every function here can raise a Python exception, which reaches the caller as [[Raised]].
+namespace py
+
+/// A Python object. It can be used until the call from Python returns, or the [[frame]] that it was made in ends.
+@derive(Copy)
+pub struct Object { priv handle: u64 }
+
+impl FromPy for Object {
+    fn from_val(move v: Val) -> Object fails { Mismatch } {
+        match v { .Object(object) => object, _ => fail Mismatch.Type("an object") }
+    }
+    fn want() -> Want { .Object }
+}
+
+impl IntoPy for Object {
+    fn into_val(move v: Object) -> Val { .Object(v) }
+}
+
+priv fn made(handle: u64) -> Object fails { Raised } { Object { handle: checked(handle)? } }
+
+/// Make a Python object of a Blood value.
+pub fn Object.of<T: IntoPy>(move v: T) -> Object needs { Python } fails { Raised } { made(store(T.into_val(move v))?)? }
+
+/// Convert an object to a Blood value.
+pub fn Object.to<T: FromPy>(o: Object) -> T needs { Python } fails { Raised } { convert(o.handle)? }
+
+pub fn Object.is_none(o: Object) -> bool needs { Python } { Python.is_none(o.handle) == 1 }
+
+/// `o.name`
+pub fn Object.attribute(o: Object, name: str) -> Object needs { Python } fails { Raised } {
+    made(Python.attribute(o.handle, std.bytes.of_str(name)))?
+}
+
+/// `o.name = v`
+pub fn Object.set_attribute<T: IntoPy>(o: Object, name: str, move v: T) needs { Python } fails { Raised } {
+    succeed(Python.set_attribute(o.handle, std.bytes.of_str(name), Object.of(move v)?.handle))?
+}
+
+/// `o[key]`
+pub fn Object.at<K: IntoPy>(o: Object, move key: K) -> Object needs { Python } fails { Raised } {
+    made(Python.at(o.handle, Object.of(move key)?.handle))?
+}
+
+/// `o[key] = v`
+pub fn Object.set_at<K: IntoPy, V: IntoPy>(o: Object, move key: K, move v: V) needs { Python } fails { Raised } {
+    let found = Object.of(move key)?
+    succeed(Python.set_at(o.handle, found.handle, Object.of(move v)?.handle))?
+}
+
+/// What a Python function can be called with: a tuple, such as `()`, `(1,)` or `(1, "two")`.
+pub trait Arguments {}
+
+impl Arguments for () {}
+
+impl<A> Arguments for (A,) {}
+
+impl<A, B> Arguments for (A, B) {}
+
+impl<A, B, C> Arguments for (A, B, C) {}
+
+impl<A, B, C, D> Arguments for (A, B, C, D) {}
+
+impl<A, B, C, D, E> Arguments for (A, B, C, D, E) {}
+
+impl<A, B, C, D, E, F> Arguments for (A, B, C, D, E, F) {}
+
+/// `o(*args)`
+pub fn Object.call<A: IntoPy + Arguments>(o: Object, move args: A) -> Object needs { Python } fails { Raised } {
+    made(Python.call(o.handle, tuple_of(move args)?, 0))?
+}
+
+/// `o(*args, **named)`, where `named` becomes a `dict` with keys of type `str`.
+pub fn Object.call_with<A: IntoPy + Arguments, N: IntoPy>(o: Object, move args: A, move named: N) -> Object
+    needs { Python }
+    fails { Raised } {
+    let list = tuple_of(move args)?
+    made(Python.call(o.handle, list, Object.of(move named)?.handle))?
+}
+
+/// `o.name(*args)`
+pub fn Object.method<A: IntoPy + Arguments>(o: Object, name: str, move args: A) -> Object
+    needs { Python }
+    fails { Raised } {
+    o.attribute(name)?.call(move args)?
+}
+
+priv fn tuple_of<A: IntoPy>(move args: A) -> u64 needs { Python } fails { Raised } {
+    match IntoPy.into_val<A>(move args) { .None => store(.Tuple([]))?, v => store(v)? }
+}
+
+/// `import name`, such as `py.import_module("os.path")`, which is `os.path` itself.
+pub fn import_module(name: str) -> Object needs { Python } fails { Raised } {
+    made(Python.import_module(std.bytes.of_str(name)))?
+}
+
+/// A built-in function or class, such as `len` or `ValueError`.
+pub fn builtin(name: str) -> Object needs { Python } fails { Raised } {
+    import_module("builtins")?.attribute(name)?
+}
+
+/// The value of a Python expression. It sees the built-in names, and those in `names`, which becomes a `dict`.
+pub fn eval<N: IntoPy>(code: str, move names: N) -> Object needs { Python } fails { Raised } {
+    builtin("eval")?.call((code.clone(), Object.of(move names)?))?
+}
+
+/// `str(o)`
+pub fn Object.text(o: Object) -> str needs { Python } fails { Raised } { builtin("str")?.call((o,))?.to()? }
+
+/// `repr(o)`
+pub fn Object.repr(o: Object) -> str needs { Python } fails { Raised } { builtin("repr")?.call((o,))?.to()? }
+
+/// `len(o)`
+pub fn Object.len(o: Object) -> u64 needs { Python } fails { Raised } { builtin("len")?.call((o,))?.to()? }
+
+/// `isinstance(o, class)`
+pub fn Object.is_instance(o: Object, class: Object) -> bool needs { Python } fails { Raised } {
+    builtin("isinstance")?.call((o, class))?.to()?
+}
+
+/// `iter(o)`, for `next`.
+pub fn Object.iter(o: Object) -> Object needs { Python } fails { Raised } { builtin("iter")?.call((o,))? }
+
+/// The next item of an iterator, or `None` at its end.
+pub fn Object.next(o: Object) -> Option<Object> needs { Python } fails { Raised } {
+    let item: u64 = 0
+    match Python.next(o.handle, mut item) { 0 => fail Raised {}, 1 => .Some(Object { handle: item }), _ => .None }
+}
+
+/// Run something and release the objects that it made, so that a long loop doesn't fill the memory.
+pub fn frame<T>(body: () -> T fails E) -> T needs { Python } fails E {
+    let first = Python.none()
+    defer Python.release(first)
+    body()?
+}
+
+/// Raise an exception object: `fail py.raise(error)`.
+pub fn raise(exception: Object) -> Raised needs { Python } {
+    Python.throw(exception.handle)
+    Raised {}
+}
+
+/// Raise a built-in exception: `fail py.error("ValueError", "too long")`.
+pub fn error(class: str, message: str) -> Raised needs { Python } {
+    try { raise(builtin(class)?.call((message.clone(),))?) } catch { Raised {} => Raised {} }
+}
+
+/// The exception that caused the last [[Raised]], for a `catch` that handles it.
+pub fn caught() -> Option<Object> needs { Python } {
+    let handle = Python.caught()
+    if handle == 0 { .None } else { .Some(Object { handle }) }
+}
+
+/// An object that outlives the call from Python, until it is released. Nothing releases it for you.
+@derive(Copy)
+pub struct Kept { priv number: u64 }
+
+pub fn Object.keep(o: Object) -> Kept needs { Python } fails { Raised } {
+    Kept { number: checked(Python.keep(o.handle))? }
+}
+
+/// The object, for use in this call.
+pub fn Kept.object(k: Kept) -> Object needs { Python } fails { Raised } { made(Python.kept(k.number, 0))? }
+
+/// Release it. The object that this returns can still be used in this call.
+pub fn Kept.release(k: Kept) -> Object needs { Python } fails { Raised } { made(Python.kept(k.number, 1))? }

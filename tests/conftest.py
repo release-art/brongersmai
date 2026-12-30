@@ -62,7 +62,7 @@ def build_samples(blood: Path, tmp_path_factory: pytest.TempPathFactory) -> Buil
                 "kitchen_sink",
                 str(SAMPLES / "kitchen"),
                 "kitchen.Sink",
-                submodules={"misuse": "kitchen.Misuse", "host": "kitchen.Host"},
+                submodules={"misuse": "kitchen.Misuse", "host": "kitchen.Host", "objects": "kitchen.Objects"},
             ),
             BloodExtension("nested.twin", str(SAMPLES / "kitchen"), "kitchen.Sink"),
         ]
@@ -103,6 +103,12 @@ def sink(extensions: Path) -> ModuleType:
 def misuse(sink: ModuleType) -> ModuleType:
     """Its submodule that does what it shouldn't."""
     return sink.misuse
+
+
+@pytest.fixture(scope="session")
+def objects(sink: ModuleType) -> ModuleType:
+    """Its submodule for containers and Python objects."""
+    return sink.objects
 
 
 def extension_file(folder: Path, name: str) -> Path:

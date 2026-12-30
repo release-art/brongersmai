@@ -16,6 +16,16 @@ pub service Misuse {
     fn recover() -> bool
     fn hoard(count: u64) fails { py.Raised }
     fn fail_silently() fails { py.Raised }
+    fn keep(o: py.Object) -> u64 fails { py.Raised }
+    fn kept(number: u64, last: bool) fails { py.Raised }
+    fn keep_many(count: u64) fails { py.Raised }
+    fn call_raw(o: py.Object, arguments: py.Object, keywords: py.Object) fails { py.Raised }
+    fn item_raw(items: py.Object, index: u64) fails { py.Raised }
+    fn freeze_raw(o: py.Object) fails { py.Raised }
+    fn next_raw(o: py.Object) fails { py.Raised }
+    fn mix_stale(which: u64) fails { py.Raised }
+    fn use_released() -> py.Object fails { py.Raised }
+    fn caught_nothing() -> bool
     fn many(
         a: i64,
         b: i64,
@@ -84,6 +94,57 @@ pub layer Misuse.Live: Misuse needs { py.Python } {
         for _ in 0..count { if py.Python.none() == 0 { fail py.Raised {} } }
     }
     fn fail_silently() fails { py.Raised } { fail py.Raised {} }
+    fn keep(o: py.Object) -> u64 fails { py.Raised } {
+        let _ = o.is_none()
+        let number = py.Python.keep(first_argument(1))
+        if number == 0 { fail py.Raised {} }
+        number
+    }
+    fn kept(number: u64, last: bool) fails { py.Raised } {
+        if py.Python.kept(number, if last { 1 } else { 0 }) == 0 { fail py.Raised {} }
+    }
+    fn keep_many(count: u64) fails { py.Raised } { keep_nested(count)? }
+    fn call_raw(o: py.Object, arguments: py.Object, keywords: py.Object) fails { py.Raised } {
+        let _ = (o, arguments, keywords)
+        let first = first_argument(3)
+        if py.Python.call(first, first + 1, first + 2) == 0 { fail py.Raised {} }
+    }
+    fn item_raw(items: py.Object, index: u64) fails { py.Raised } {
+        let _ = items
+        if py.Python.item(first_argument(2), index) == 0 { fail py.Raised {} }
+    }
+    fn freeze_raw(o: py.Object) fails { py.Raised } {
+        let _ = o
+        if py.Python.freeze(first_argument(1)) == 0 { fail py.Raised {} }
+    }
+    fn next_raw(o: py.Object) fails { py.Raised } {
+        let _ = o
+        let item: u64 = 0
+        if py.Python.next(first_argument(1), mut item) == 0 { fail py.Raised {} }
+    }
+    fn mix_stale(which: u64) fails { py.Raised } {
+        let dict = py.Python.container(3)
+        let name = std.bytes.of_str("name")
+        let _ = match which {
+            0 => py.Python.add(dict, 1, dict).to_u64()
+            1 => py.Python.add(dict, dict, 1).to_u64()
+            2 => py.Python.set_attribute(dict, name, 1).to_u64()
+            3 => py.Python.at(dict, 1)
+            4 => py.Python.set_at(dict, 1, dict).to_u64()
+            5 => py.Python.set_at(dict, dict, 1).to_u64()
+            6 => py.Python.call(dict, 1, 0)
+            _ => py.Python.call(dict, dict, 1)
+        }
+        fail py.Raised {}
+    }
+    fn use_released() -> py.Object fails { py.Raised } {
+        let mark = py.Python.none()
+        let o = py.Object.of("text")?
+        py.Python.release(mark)
+        let _ = py.Object.of("another")?
+        o
+    }
+    fn caught_nothing() -> bool { py.caught() is .None }
     fn many(
         a: i64,
         b: i64,
@@ -105,6 +166,17 @@ pub layer Misuse.Live: Misuse needs { py.Python } {
     ) -> i64 { a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q }
 }
 
+/// Keep this many objects at once, then release them.
+priv fn keep_nested(count: u64) needs { py.Python } fails { py.Raised } {
+    if count == 0 { return }
+    let kept = py.Object.of(count)?.keep()?
+    defer { let _ = try { kept.release()?.is_none() } catch { py.Raised {} => false } }
+    keep_nested(count - 1)?
+}
+
+/// The handle of the first of `count` arguments, if no object was made since the call.
+priv fn first_argument(count: u64) -> u64 needs { py.Python } { py.Python.none() - count }
+
 /// Call every operation. Returns whether one of them got anywhere.
 priv fn touch_everything() -> bool needs { py.Python } {
     let word: u64 = 0
@@ -117,12 +189,33 @@ priv fn touch_everything() -> bool needs { py.Python } {
         py.Python.float(1.0),
         py.Python.str(std.bytes.of_str("text")),
         py.Python.bytes(std.bytes.of_str("data")),
+        py.Python.container(0),
+        py.Python.item(1, 0),
+        py.Python.import_module(std.bytes.of_str("sys")),
+        py.Python.attribute(1, std.bytes.of_str("name")),
+        py.Python.at(1, 1),
+        py.Python.call(1, 1, 0),
+        py.Python.keep(1),
+        py.Python.kept(1, 1),
+        py.Python.caught(),
     ]
     let out: Vec<u8> = [0]
     py.Python.copy(1, mut out)
     py.Python.refuse(1, 0, std.bytes.of_str("int"))
     py.Python.raise(0, std.bytes.of_str("message"))
+    py.Python.release(1)
+    py.Python.throw(1)
+    let item: u64 = 0
+    let count: u64 = 0
+    let done = py.Python.is_none(1)
+        + py.Python.items(1, 0, mut item, mut count)
+        + py.Python.add(1, 1, 1)
+        + py.Python.freeze(1)
+        + py.Python.set_attribute(1, std.bytes.of_str("name"), 1)
+        + py.Python.set_at(1, 1, 1)
+        + py.Python.next(1, mut item)
+        + py.Python.forget()
     py.Python.detach()
     py.Python.attach()
-    for handle in handles { if handle != 0 { break true } } else { kind != 0 }
+    for handle in handles { if handle != 0 { break true } } else { kind + done != 0 }
 }

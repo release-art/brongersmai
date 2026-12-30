@@ -98,7 +98,8 @@ Linux link (gcc was called by hand), and free-threaded Python.
    *Way round:* one handle per class, holding a `SlotMap` of instances. Tested.
 7. **Trait methods must be pure,** so a conversion trait can't touch Python. Found in the spike.
    *Way round:* traits convert to and from a plain `py.Val`; only the bridge talks to Python. Blood's
-   own `sql` package works this way. Containers pay for an intermediate copy.
+   own `sql` package works this way. Containers pay for an intermediate copy. A type says beforehand how it wants to be
+   copied: see "Recipes" below.
 8. **Closures inherit the caller's permissions.** A `detach { ... }` block that calls Python compiles
    without complaint. Found in the spike.
    *Way round:* mark GIL release on the function, where the compiler does check it, and have the shim
@@ -134,6 +135,13 @@ layer Text.Live: Text { fn count(s: str, min_len: i64) -> i64 fails { TooLong } 
   in the shim, released when the call returns, including after a trap. This is JNI's local-reference
   model. Handles carry a generation, so a stale one is an error, not a use-after-free. Long loops use
   `py.frame { ... }`; references that must outlive the call are explicit.
+- **A release drops an object and all made after it.** The table is a stack, so `py.frame` is one release at its end, and
+  converting a container releases each item as soon as it is copied. Only what stays in Blood as a `py.Object` is held.
+- **Recipes.** `FromPy.want()` says how to copy an object into a `py.Val`: as an object, a list of something, these
+  attributes, or the first variant of an enum that fits. The bridge follows it, so `from_val` needs no Python. The parts
+  are functions, so a type can contain itself. Data nested over 200 deep is refused.
+- **A kept object is a number,** not a linear value, so that it can be stored anywhere. Forgetting to release it leaks
+  it; using it afterwards is an error.
 - **The GIL is an effect.** Code touching Python declares `needs { py.Python }`, the role of PyO3's
   `Python<'py>` token. A function without it can run with the GIL released, and the compiler checks
   that. The check does not extend to closures (blocker 8). The shim restores the GIL if a detached call
@@ -259,7 +267,7 @@ source.
 errors, traps, GIL release.
 *Done when* the word-count example installs with `pip install .` and passes under a debug Python build.
 
-**2. Python objects (about 1,000 lines).** Containers, conversion traits, calling Python.
+**2. Python objects (about 1,000 lines). Done.** Containers, conversion traits, calling Python.
 *Done when* a loop creating 10 million temporaries inside `py.frame` holds steady memory.
 
 **3. Classes (about 1,200 lines).** Fields, methods, protocols, GC, subclassing.

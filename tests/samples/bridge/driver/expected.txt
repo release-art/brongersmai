@@ -3,9 +3,21 @@ no arguments: 2 items
 arguments: 2 items
 errors: 2 items
 detached: 2 items
+all others: 2 items
 not a service: refused: : `@derive(py.Module)` needs a `service`
 changed argument: refused: p: a Python function can't change its argument: remove `mut`
 both kinds: refused: p: a parameter can't be both `positional_only` and `keyword_only`
 missing default: refused: q: it needs a `default`, as a parameter before it has one
 not an error: refused: NotAnError: an error must be a `struct` or an `enum`
 same name twice: refused: Fault: two errors would make Python classes of the same name
+default of args: refused: p: `args` and `kwargs` can't be `positional_only` or have a `default`
+args after keyword: refused: p: `args` must come before the parameters passed by keyword
+kwargs before another: refused: r: `kwargs` must be the last parameter
+struct from Python: 2 functions
+struct into Python: 1 functions
+struct of keys from Python: 2 functions
+struct of keys into Python: 1 functions
+enum from Python: 2 functions
+enum into Python: 1 functions
+neither from Python: refused: : `@derive(py.FromPy)` needs a `struct` or an `enum`
+neither into Python: refused: : `@derive(py.IntoPy)` needs a `struct` or an `enum`

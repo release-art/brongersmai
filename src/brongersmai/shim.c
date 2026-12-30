@@ -1,7 +1,8 @@
 // The Python side of an extension, and the only code that uses Python.h. Stable ABI, Python 3.11 and later.
 //
 // Blood sees Python objects as handles into a table of references kept here for each call. The table is released
-// when the call returns, also after a trap, so Blood code can neither leak a reference nor use one too late.
+// when the call returns, also after a trap, so Blood code can neither leak a reference nor use one too late. It is a
+// stack: `bpy_release` drops an object and all that came after it.
 // While Blood runs, no Python exception is pending: a failure is kept in the frame until the call returns.
 #define PY_SSIZE_T_CLEAN
 #define Py_LIMITED_API 0x030b0000
@@ -31,6 +32,7 @@ typedef struct {
     uint64_t operation;
     Parameter *parameters;
     size_t count, only_positional, positional;
+    size_t rest, named;  // the parameters that take all other arguments, or NOWHERE
     PyObject *errors;  // the module's exception classes, in the order the derive numbered them
     PyObject *trap;    // the BloodTrap class
     PyObject *spec;    // the bytes that hold every C string here
@@ -41,23 +43,35 @@ typedef struct {
 } Error;
 
 enum { INLINE_REFERENCES = 16, INDEX_BITS = 24, SPEC_OPERATION = -1 };
+#define NOWHERE SIZE_MAX
 
-// One call into Blood. A handle is a frame's generation and an index into its references. Generations start again
-// after a trillion calls, from 1, so that no handle is 0.
-#define LAST_GENERATION (UINT64_MAX >> INDEX_BITS)
+// A handle is a reference's generation and its index in the frame. What takes the place of a released reference is of
+// a later generation, so an old handle never finds it.
+typedef struct {
+    PyObject *object;
+    uint64_t generation;
+} Reference;
+
+// One call into Blood.
 typedef struct Frame {
     struct Frame *outer;
     const Function *function;
     PyThreadState *released;  // set while the GIL is released
     bool misused;             // Python was used while the GIL was released
     Error error;
-    uint64_t generation;
+    uint64_t generation;  // of the references it gets next
     size_t used, room;
-    PyObject **references;
-    PyObject *inline_references[INLINE_REFERENCES];
+    Reference *references;
+    Reference inline_references[INLINE_REFERENCES];
 } Frame;
 
 static _Thread_local Frame *top;
+
+// Generations start again after a trillion, from 1, so that no handle is 0.
+static uint64_t next_generation(void) {
+    static uint64_t generation;  // guarded by the GIL
+    return generation = generation % (UINT64_MAX >> INDEX_BITS) + 1;
+}
 
 static void keep_error(void) {
     Error old = top->error;
@@ -74,7 +88,7 @@ static bool may_use_python(void) {
 }
 
 static bool grow(Frame *frame, size_t room) {
-    PyObject **references = room >> INDEX_BITS ? NULL : PyMem_Calloc(room, sizeof *references);
+    Reference *references = room >> INDEX_BITS ? NULL : PyMem_Calloc(room, sizeof *references);
     if (!references) {
         PyErr_NoMemory();
         return false;
@@ -93,7 +107,7 @@ static uint64_t own(PyObject *object) {
         keep_error();
         return 0;
     }
-    top->references[top->used] = object;
+    top->references[top->used] = (Reference){object, top->generation};
     return top->generation << INDEX_BITS | top->used++;
 }
 
@@ -102,11 +116,16 @@ static size_t index_of(uint64_t handle) { return handle & ((1 << INDEX_BITS) - 1
 // The object behind a handle, borrowed, or NULL with the error kept.
 static PyObject *object_of(uint64_t handle) {
     size_t index = index_of(handle);
-    if (handle >> INDEX_BITS == top->generation && index < top->used) return top->references[index];
-    PyErr_SetString(PyExc_ReferenceError, "Blood used a Python object after the call it belonged to");
+    if (index < top->used && handle >> INDEX_BITS == top->references[index].generation) {
+        return top->references[index].object;
+    }
+    PyErr_SetString(PyExc_ReferenceError, "Blood used a Python object after the call or frame it belonged to");
     keep_error();
     return NULL;
 }
+
+// The object behind a handle, or NULL with the error kept when it is stale or the GIL is released.
+static PyObject *usable(uint64_t handle) { return may_use_python() ? object_of(handle) : NULL; }
 
 // What a value is, for `py.internal.load` in convert.blood, which has the same numbers.
 enum { FAILED, NONE, BOOL, INT, UINT, HUGE_INT, FLOAT, STR, BYTES, OTHER };
@@ -154,7 +173,7 @@ static const char *text_of(PyObject *object, Py_ssize_t *size) {
 
 // The kind of an object. `word` gets a number's bits, or the length of a str or bytes for `bpy_copy`.
 uint32_t bpy_load(uint64_t handle, uint64_t *word) {
-    PyObject *object = may_use_python() ? object_of(handle) : NULL;
+    PyObject *object = usable(handle);
     if (!object) return FAILED;
     if (object == Py_None) return NONE;
     if (PyBool_Check(object)) {
@@ -187,7 +206,7 @@ uint32_t bpy_load(uint64_t handle, uint64_t *word) {
 
 // Copy the str or bytes that `bpy_load` has just measured. Anything else leaves `out` as it was.
 void bpy_copy(uint64_t handle, uint8_t *out, size_t size) {
-    PyObject *object = may_use_python() ? object_of(handle) : NULL;
+    PyObject *object = usable(handle);
     if (!object || !is_text(object)) return;
     Py_ssize_t measured;
     const char *text = text_of(object, &measured);
@@ -204,18 +223,170 @@ MAKE(bpy_float, (double value), PyFloat_FromDouble(value))
 MAKE(bpy_str, (const char *text, size_t size), PyUnicode_FromStringAndSize(text, (Py_ssize_t)size))
 MAKE(bpy_bytes, (const char *data, size_t size), PyBytes_FromStringAndSize(data, (Py_ssize_t)size))
 
-// Refuse an argument: `why` is 0 for its type, 1 for its range, 2 for its value.
-void bpy_refuse(uint64_t argument, uint32_t why, const char *text, size_t size) {
-    PyObject *object = may_use_python() ? object_of(argument) : NULL;
-    if (!object || index_of(argument) >= top->function->count) return;
-    PyObject *name = top->function->parameters[index_of(argument)].name;
-    PyObject *reason = PyUnicode_FromStringAndSize(text, (Py_ssize_t)size);
-    PyObject *type = why == 0 && reason ? PyType_GetName(Py_TYPE(object)) : NULL;
-    if (type) {
-        PyErr_Format(PyExc_TypeError, "argument '%U': expected %U, got %U", name, reason, type);
-    } else if (why != 0 && reason) {
-        PyErr_Format(why == 1 ? PyExc_OverflowError : PyExc_ValueError, "argument '%U': %U", name, reason);
+// Release an object, and all that this call was given after it.
+void bpy_release(uint64_t handle) {
+    if (!usable(handle)) return;
+    top->generation = next_generation();
+    size_t first = index_of(handle);
+    while (top->used > first) Py_DECREF(top->references[--top->used].object);
+}
+
+// Whether something worked, with the error kept if not.
+static uint32_t succeed(bool good) {
+    if (!good) keep_error();
+    return good;
+}
+
+// The containers, for convert.blood, which has the same numbers.
+enum { SEQUENCE, TUPLE, SET, DICT };
+enum { OPENED = 1, WRONG_TYPE };
+
+// The items of a container, as a list or tuple of `count` that nobody changes. A dict's items are its pairs.
+uint32_t bpy_items(uint64_t handle, uint32_t wanted, uint64_t *items, uint64_t *count) {
+    PyObject *object = usable(handle);
+    if (!object) return FAILED;
+    PyObject *found = NULL;
+    if (wanted == TUPLE) {
+        if (!PyTuple_Check(object)) return WRONG_TYPE;
+        found = Py_NewRef(object);
+    } else if (wanted == DICT) {
+        if (!PyDict_Check(object)) return WRONG_TYPE;
+        found = PyDict_Items(object);
+    } else {
+        if (wanted == SET ? !PyAnySet_Check(object) : !PySequence_Check(object) || PyUnicode_Check(object)) {
+            return WRONG_TYPE;
+        }
+        found = PySequence_List(object);
     }
+    if (found) *count = (uint64_t)(wanted == TUPLE ? PyTuple_Size(found) : PyList_Size(found));
+    *items = own(found);
+    return *items ? OPENED : FAILED;
+}
+
+// One of the items that `bpy_items` found.
+uint64_t bpy_item(uint64_t items, uint64_t index) {
+    PyObject *object = usable(items);
+    if (!object) return 0;
+    Py_ssize_t i = (Py_ssize_t)index;
+    return own(Py_XNewRef(PyTuple_Check(object) ? PyTuple_GetItem(object, i) : PyList_GetItem(object, i)));
+}
+
+MAKE(bpy_container, (uint32_t kind), kind == DICT ? PyDict_New() : kind == SET ? PySet_New(NULL) : PyList_New(0))
+
+// Add an item to a list or set, or a key and its value to a dict.
+uint32_t bpy_add(uint64_t container, uint64_t item, uint64_t value) {
+    PyObject *object = usable(container), *added = object ? object_of(item) : NULL;
+    if (!added) return false;
+    if (PyDict_Check(object)) {
+        PyObject *with = object_of(value);
+        return with && succeed(PyDict_SetItem(object, added, with) == 0);
+    }
+    return succeed((PyList_Check(object) ? PyList_Append(object, added) : PySet_Add(object, added)) == 0);
+}
+
+// Make a list a tuple, in place.
+uint32_t bpy_freeze(uint64_t handle) {
+    PyObject *list = usable(handle);
+    if (!list) return false;
+    PyObject *tuple = PyList_AsTuple(list);
+    if (!tuple) return succeed(false);
+    top->references[index_of(handle)].object = tuple;
+    Py_DECREF(list);
+    return true;
+}
+
+uint32_t bpy_is_none(uint64_t handle) { return usable(handle) == Py_None; }
+
+static PyObject *text_from(const char *text, size_t size) {
+    return PyUnicode_FromStringAndSize(text, (Py_ssize_t)size);
+}
+
+uint64_t bpy_import(const char *name, size_t size) {
+    if (!may_use_python()) return 0;
+    PyObject *text = text_from(name, size);
+    PyObject *module = text ? PyImport_Import(text) : NULL;
+    Py_XDECREF(text);
+    return own(module);
+}
+
+// The name of an attribute. Python's cache of attributes works by the identity of names, so they are interned.
+static PyObject *name_from(const char *text, size_t size) {
+    PyObject *name = text_from(text, size);
+    if (name) PyUnicode_InternInPlace(&name);
+    return name;
+}
+
+uint64_t bpy_attribute(uint64_t handle, const char *name, size_t size) {
+    PyObject *object = usable(handle);
+    if (!object) return 0;
+    PyObject *text = name_from(name, size);
+    PyObject *found = text ? PyObject_GetAttr(object, text) : NULL;
+    Py_XDECREF(text);
+    return own(found);
+}
+
+uint32_t bpy_set_attribute(uint64_t handle, const char *name, size_t size, uint64_t value) {
+    PyObject *object = usable(handle), *set = object ? object_of(value) : NULL;
+    if (!set) return false;
+    PyObject *text = name_from(name, size);
+    bool good = text && PyObject_SetAttr(object, text, set) == 0;
+    Py_XDECREF(text);
+    return succeed(good);
+}
+
+// `object[key]`
+uint64_t bpy_at(uint64_t handle, uint64_t key) {
+    PyObject *object = usable(handle), *found = object ? object_of(key) : NULL;
+    return found ? own(PyObject_GetItem(object, found)) : 0;
+}
+
+uint32_t bpy_set_at(uint64_t handle, uint64_t key, uint64_t value) {
+    PyObject *object = usable(handle), *found = object ? object_of(key) : NULL, *set = found ? object_of(value) : NULL;
+    return set && succeed(PyObject_SetItem(object, found, set) == 0);
+}
+
+// Call an object with a tuple, and with a dict or 0.
+uint64_t bpy_call(uint64_t callable, uint64_t arguments, uint64_t keywords) {
+    PyObject *object = usable(callable), *tuple = object ? object_of(arguments) : NULL;
+    PyObject *dict = tuple && keywords ? object_of(keywords) : NULL;
+    if (!tuple || (keywords && !dict)) return 0;
+    if (PyTuple_Check(tuple) && (!dict || PyDict_Check(dict))) return own(PyObject_Call(object, tuple, dict));
+    PyErr_SetString(PyExc_TypeError, "Blood called an object without a tuple and a dict");
+    return own(NULL);
+}
+
+// The next item of an iterator. Returns 1, 2 at the end, or 0 on failure.
+uint32_t bpy_next(uint64_t iterator, uint64_t *item) {
+    PyObject *object = usable(iterator);
+    if (!object) return FAILED;
+    PyObject *found = NULL;
+    if (PyIter_Check(object)) {
+        found = PyIter_Next(object);
+        if (!found && !PyErr_Occurred()) return WRONG_TYPE;
+    } else {
+        PyErr_SetString(PyExc_TypeError, "Blood used an object as an iterator that isn't one");
+    }
+    *item = own(found);
+    return *item ? OPENED : FAILED;
+}
+
+// Refuse a value: `why` is 0 for its type, 1 for its range, 2 for its value, and 3 for the type of something in it.
+void bpy_refuse(uint64_t handle, uint32_t why, const char *text, size_t size) {
+    PyObject *object = usable(handle);
+    if (!object) return;
+    PyObject *classes[] = {PyExc_TypeError, PyExc_OverflowError, PyExc_ValueError, PyExc_TypeError};
+    size_t index = index_of(handle);
+    PyObject *place = index < top->function->count
+                          ? PyUnicode_FromFormat("argument '%U': ", top->function->parameters[index].name)
+                          : PyUnicode_FromString("");
+    PyObject *type = place ? PyType_GetName(Py_TYPE(object)) : NULL;
+    PyObject *reason = type ? text_from(text, size) : NULL;
+    if (reason && why == 0) {
+        PyErr_Format(PyExc_TypeError, "%Uexpected %U, got %U", place, reason, type);
+    } else if (reason) {
+        PyErr_Format(classes[why & 3], "%U%U", place, reason);
+    }
+    Py_XDECREF(place);
     Py_XDECREF(type);
     Py_XDECREF(reason);
     keep_error();
@@ -225,10 +396,70 @@ void bpy_refuse(uint64_t argument, uint32_t why, const char *text, size_t size) 
 void bpy_raise(uint64_t index, const char *text, size_t size) {
     if (!may_use_python()) return;
     PyObject *class = PyList_GetItem(top->function->errors, (Py_ssize_t)index);
-    PyObject *message = class ? PyUnicode_FromStringAndSize(text, (Py_ssize_t)size) : NULL;
+    PyObject *message = class ? text_from(text, size) : NULL;
     if (message) PyErr_SetObject(class, message);
     Py_XDECREF(message);
     keep_error();
+}
+
+// Fail with an exception.
+void bpy_throw(uint64_t handle) {
+    PyObject *exception = usable(handle);
+    if (!exception) return;
+    if (PyExceptionInstance_Check(exception)) {
+        PyErr_SetObject((PyObject *)Py_TYPE(exception), exception);
+    } else {
+        PyErr_SetString(PyExc_TypeError, "Blood raised an object that isn't an exception");
+    }
+    keep_error();
+}
+
+// The exception that was kept, which is then forgotten, or 0 if there is none.
+uint64_t bpy_caught(void) {
+    if (!may_use_python() || !top->error.type) return 0;
+    Error error = top->error;
+    top->error = (Error){0};
+    PyErr_NormalizeException(&error.type, &error.value, &error.trace);
+    if (error.trace) PyException_SetTraceback(error.value, error.trace);
+    Py_DECREF(error.type);
+    Py_XDECREF(error.trace);
+    return own(error.value);
+}
+
+// Forget an exception that only says that something failed, unlike a KeyboardInterrupt or a MemoryError. Returns whether
+// it was one.
+uint32_t bpy_forget(void) {
+    PyObject *type = may_use_python() ? top->error.type : NULL;
+    if (!PyErr_GivenExceptionMatches(type, PyExc_Exception) || PyErr_GivenExceptionMatches(type, PyExc_MemoryError)) {
+        return false;
+    }
+    keep_error();  // of which there is none
+    return true;
+}
+
+// The objects that Blood keeps after a call, by number. It is never released, like any other global in C.
+static PyObject *kept;
+
+// Returns the object's number, or 0 on failure.
+uint64_t bpy_keep(uint64_t handle) {
+    PyObject *object = usable(handle);
+    if (!object) return 0;
+    uint64_t number = next_generation();
+    PyObject *key = PyLong_FromUnsignedLongLong(number);
+    bool good = key && PyDict_SetItem(kept, key, object) == 0;
+    Py_XDECREF(key);
+    return succeed(good) ? number : 0;
+}
+
+// An object that was kept, and is released if `last`.
+uint64_t bpy_kept(uint64_t number, uint32_t last) {
+    if (!may_use_python()) return 0;
+    PyObject *key = PyLong_FromUnsignedLongLong(number);
+    PyObject *object = key ? Py_XNewRef(PyDict_GetItemWithError(kept, key)) : NULL;
+    if (key && !object) PyErr_SetString(PyExc_ReferenceError, "Blood used an object that it didn't keep");
+    if (object && last) PyDict_DelItem(kept, key);  // can't fail, as the key is there
+    Py_XDECREF(key);
+    return own(object);
 }
 
 void bpy_detach(void) {
@@ -244,9 +475,9 @@ static void attach(Frame *frame) {
 void bpy_attach(void) { attach(top); }
 
 static void enter(Frame *frame, const Function *function) {
-    static uint64_t generation;  // guarded by the GIL
-    generation = generation % LAST_GENERATION + 1;
-    *frame = (Frame){.outer = top, .function = function, .generation = generation, .room = INLINE_REFERENCES};
+    *frame = (Frame){
+        .outer = top, .function = function, .generation = next_generation(), .room = INLINE_REFERENCES
+    };
     frame->references = frame->inline_references;
     top = frame;
 }
@@ -255,17 +486,15 @@ static PyObject *run(Frame *frame) {
     uint64_t result = brongersmai_dispatch(frame->function->operation, frame->generation << INDEX_BITS);
     int32_t trapped = blood_last_trap_code();
     attach(frame);  // a trap skips the operation's own
-    PyObject *object = NULL;
+    PyObject *object = result && !frame->misused ? Py_XNewRef(object_of(result)) : NULL;
     if (trapped) {
         PyErr_Format(frame->function->trap, "%s", blood_last_trap_msg());
     } else if (frame->misused) {
         PyErr_SetString(PyExc_RuntimeError, "Blood used Python while the GIL was released");
-    } else if (result) {
-        object = Py_NewRef(object_of(result));
-    } else if (frame->error.type) {
+    } else if (!object && frame->error.type) {
         PyErr_Restore(frame->error.type, frame->error.value, frame->error.trace);
         frame->error = (Error){0};
-    } else {
+    } else if (!object) {
         PyErr_SetString(PyExc_SystemError, "Blood returned neither a value nor an error");
     }
     return object;
@@ -274,18 +503,60 @@ static PyObject *run(Frame *frame) {
 // Last, as releasing an object can run Python code, which can call Blood again.
 static void leave(Frame *frame) {
     top = frame->outer;
-    for (size_t i = 0; i < frame->used; i++) Py_XDECREF(frame->references[i]);
+    for (size_t i = 0; i < frame->used; i++) Py_XDECREF(frame->references[i].object);
     if (frame->references != frame->inline_references) PyMem_Free(frame->references);
     Py_XDECREF(frame->error.type);
     Py_XDECREF(frame->error.value);
     Py_XDECREF(frame->error.trace);
 }
 
+static void set_argument(Frame *frame, size_t index, PyObject *object) {
+    frame->references[index] = (Reference){object, frame->generation};
+}
+
+// Make the tuple and the dict of the parameters that take all other arguments.
+static bool bind_rest(Frame *frame, PyObject *const *arguments, size_t given) {
+    const Function *function = frame->function;
+    if (function->rest != NOWHERE) {
+        size_t placed = given < function->positional ? given : function->positional;
+        PyObject *rest = PyTuple_New((Py_ssize_t)(given - placed));
+        if (!rest) return false;
+        for (size_t i = placed; i < given; i++) {
+            PyTuple_SetItem(rest, (Py_ssize_t)(i - placed), Py_NewRef(arguments[i]));
+        }
+        set_argument(frame, function->rest, rest);
+    }
+    if (function->named == NOWHERE) return true;
+    PyObject *named = PyDict_New();
+    set_argument(frame, function->named, named);
+    return named;
+}
+
+static bool bind_keyword(Frame *frame, PyObject *keyword, PyObject *value) {
+    const Function *function = frame->function;
+    const char *name = function->method.ml_name;
+    for (size_t i = function->only_positional; i < function->count; i++) {
+        if (i == function->rest || i == function->named) continue;
+        if (PyUnicode_Compare(keyword, function->parameters[i].name) != 0) continue;
+        if (frame->references[i].object) {
+            PyErr_Format(PyExc_TypeError, "%s() got multiple values for argument '%U'", name, keyword);
+            return false;
+        }
+        set_argument(frame, i, Py_NewRef(value));
+        return true;
+    }
+    if (function->named != NOWHERE) {
+        return PyDict_SetItem(frame->references[function->named].object, keyword, value) == 0;
+    }
+    PyErr_Format(PyExc_TypeError, "%s() got an unexpected keyword argument '%U'", name, keyword);
+    return false;
+}
+
 // Put the arguments in the frame's first references, as Python does for its own functions.
 static bool bind(Frame *frame, PyObject *const *arguments, size_t given, PyObject *keywords) {
     const Function *function = frame->function;
     const char *name = function->method.ml_name;
-    if (given > function->positional) {
+    if (given > function->positional && function->rest == NOWHERE) {
         PyErr_Format(
             PyExc_TypeError, "%s() takes at most %zu positional arguments (%zu given)", name, function->positional, given
         );
@@ -293,29 +564,19 @@ static bool bind(Frame *frame, PyObject *const *arguments, size_t given, PyObjec
     }
     if (function->count > frame->room && !grow(frame, function->count)) return false;
     frame->used = function->count;
-    for (size_t i = 0; i < given; i++) frame->references[i] = Py_NewRef(arguments[i]);
+    if (!bind_rest(frame, arguments, given)) return false;
+    for (size_t i = 0; i < given && i < function->positional; i++) set_argument(frame, i, Py_NewRef(arguments[i]));
     Py_ssize_t named = keywords ? PyTuple_Size(keywords) : 0;
     for (Py_ssize_t k = 0; k < named; k++) {
-        PyObject *keyword = PyTuple_GetItem(keywords, k);
-        size_t i = function->only_positional;
-        while (i < function->count && PyUnicode_Compare(keyword, function->parameters[i].name) != 0) i++;
-        if (i == function->count) {
-            PyErr_Format(PyExc_TypeError, "%s() got an unexpected keyword argument '%U'", name, keyword);
-            return false;
-        }
-        if (frame->references[i]) {
-            PyErr_Format(PyExc_TypeError, "%s() got multiple values for argument '%U'", name, keyword);
-            return false;
-        }
-        frame->references[i] = Py_NewRef(arguments[given + (size_t)k]);
+        if (!bind_keyword(frame, PyTuple_GetItem(keywords, k), arguments[given + (size_t)k])) return false;
     }
-    for (size_t i = given; i < function->count; i++) {
-        if (frame->references[i]) continue;
+    for (size_t i = 0; i < function->count; i++) {
+        if (frame->references[i].object) continue;
         if (!function->parameters[i].fallback) {
             PyErr_Format(PyExc_TypeError, "%s() missing required argument '%U'", name, function->parameters[i].name);
             return false;
         }
-        frame->references[i] = Py_NewRef(function->parameters[i].fallback);
+        set_argument(frame, i, Py_NewRef(function->parameters[i].fallback));
     }
     return true;
 }
@@ -393,15 +654,20 @@ static bool add_function(const Building *building, uint64_t operation, const cha
     function->method = (PyMethodDef){
         name, (PyCFunction)(void (*)(void))call, METH_FASTCALL | METH_KEYWORDS, next(spec)
     };
+    function->rest = function->named = NOWHERE;
     bool good = true;
-    size_t only_keyword = SIZE_MAX;
+    size_t only_keyword = NOWHERE;
     for (const char *parameter; good && *(parameter = next(spec));) {
         if (strcmp(parameter, "/") == 0) {
             function->only_positional = function->count;
         } else if (strcmp(parameter, "*") == 0) {
             only_keyword = function->count;
         } else {
-            good = add_parameter(function, parameter, next(spec));
+            size_t stars = strspn(parameter, "*");
+            if (stars == 1) function->rest = function->count;
+            if (stars == 2) function->named = function->count;
+            if (stars && only_keyword == NOWHERE) only_keyword = function->count;
+            good = add_parameter(function, parameter + stars, next(spec));
         }
     }
     function->positional = only_keyword < function->count ? only_keyword : function->count;
@@ -485,7 +751,8 @@ static bool fill(Building *building, PyObject *extension) {
 
 static int execute(PyObject *extension) {
     Building building = {0};
-    bool good = fill(&building, extension);
+    if (!kept) kept = PyDict_New();
+    bool good = kept && fill(&building, extension);
     Py_XDECREF(building.package);
     Py_XDECREF(building.name);
     Py_XDECREF(building.errors);

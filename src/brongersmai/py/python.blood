@@ -3,13 +3,26 @@ namespace py
 
 /// Leave to use Python: a function that needs it runs with the GIL held.
 ///
-/// Its operations are for the code that `@derive(py.Module)` writes. An object is a handle that is valid until the
-/// call from Python returns, and never 0: 0 is a failure, whose exception Python sees when the call returns 0 too.
+/// Its operations are for the bridge: use [[Object]] instead. An object is a handle that is valid until it is released
+/// or the call from Python returns. It is never 0: 0 is a failure, whose exception Python sees when the call returns 0
+/// too. An operation that only can succeed or fail returns 1 or 0.
 pub extern service Python {
     /// What an object is: a number from `py.internal.load`, with a number's bits or a text's length in `word`.
     fn load(object: u64, mut word: u64) -> u32 = "bpy_load"
     /// Copy the text that `load` has just measured.
     fn copy (object: u64, mut out: [u8]) = "bpy_copy"
+    /// Release an object, and all objects made after it.
+    fn release(object: u64) = "bpy_release"
+    fn is_none(object: u64) -> u32 = "bpy_is_none"
+    /// Copy the items of a sequence (0), tuple (1), set (2) or dict (3), a dict's as pairs. Returns 2 if it is none.
+    fn items(object: u64, wanted: u32, mut items: u64, mut count: u64) -> u32 = "bpy_items"
+    fn item(items: u64, index: u64) -> u64 = "bpy_item"
+    /// Make an empty list, set or dict, by the same numbers.
+    fn container(kind: u32) -> u64 = "bpy_container"
+    /// Add an item, or a key and its value to a dict.
+    fn add(container: u64, item: u64, value: u64) -> u32 = "bpy_add"
+    /// Turn a list into a tuple, in place.
+    fn freeze(list: u64) -> u32 = "bpy_freeze"
     fn none() -> u64 = "bpy_none"
     fn bool(value: u32) -> u64 = "bpy_bool"
     fn int(value: i64) -> u64 = "bpy_int"
@@ -17,10 +30,27 @@ pub extern service Python {
     fn float(value: f64) -> u64 = "bpy_float"
     fn str(text: [u8]) -> u64 = "bpy_str"
     fn bytes(data: [u8]) -> u64 = "bpy_bytes"
-    /// Refuse an argument for its type (0), its range (1) or its value (2).
-    fn refuse(argument: u64, why: u32, text: [u8]) = "bpy_refuse"
+    fn import_module(name: [u8]) -> u64 = "bpy_import"
+    fn attribute(object: u64, name: [u8]) -> u64 = "bpy_attribute"
+    fn set_attribute(object: u64, name: [u8], value: u64) -> u32 = "bpy_set_attribute"
+    fn at(object: u64, key: u64) -> u64 = "bpy_at"
+    fn set_at(object: u64, key: u64, value: u64) -> u32 = "bpy_set_at"
+    /// Call an object with a tuple, and with a dict or 0.
+    fn call(object: u64, arguments: u64, keywords: u64) -> u64 = "bpy_call"
+    /// Get an iterator's next item. Returns 2 at the end.
+    fn next(iterator: u64, mut item: u64) -> u32 = "bpy_next"
+    /// Hold an object until `kept` is called with `last` as 1. Returns its number, or 0.
+    fn keep(object: u64) -> u64 = "bpy_keep"
+    fn kept(number: u64, last: u32) -> u64 = "bpy_kept"
+    /// Refuse a value for its type (0), its range (1), its value (2), or the type of something in it (3).
+    fn refuse(object: u64, why: u32, text: [u8]) = "bpy_refuse"
     /// Fail with the operation's error number `index`.
     fn raise(index: u64, text: [u8]) = "bpy_raise"
+    fn throw(exception: u64) = "bpy_throw"
+    /// Take the exception of the last failure, or 0.
+    fn caught() -> u64 = "bpy_caught"
+    /// Forget the exception of the last failure, and return 1, unless it should end the call.
+    fn forget() -> u32 = "bpy_forget"
     /// Release the GIL until `attach`.
     fn detach() = "bpy_detach"
     fn attach() = "bpy_attach"

@@ -12,5 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Functions: a Blood `service` becomes a Python module, with signatures, defaults, docs, numbers, strings, bytes,
   `Option`, typed errors, crashes as `BloodTrap`, GIL release and submodules.
 - `BloodExtension` and `build_ext`, which build it with setuptools, and an example in `examples/word-count`.
+- Containers, tuples, `*args` and `**kwargs`, and `@derive(py.FromPy)` and `@derive(py.IntoPy)` for structs and enums.
+- `py.Object`: use any Python object from Blood, import modules, evaluate expressions, raise and catch exceptions.
+  `py.frame` releases the objects that a loop makes, and `keep` makes one outlive the call.
 - `tools/blood-cov`: line coverage for Blood code.
 - `tools/blood-style`: naming checks and a formatter for Blood code.

@@ -1,0 +1,224 @@
+/// Containers, structs, enums, and Python objects of any type.
+namespace kitchen
+
+@derive(py.FromPy, py.IntoPy, Copy)
+pub struct Point {
+    x: f64,
+    @py.FromPy(name: "class")
+    @py.IntoPy(name: "class")
+    kind: i64,
+}
+
+/// Read from a dict.
+@py.FromPy(keys: true)
+@derive(py.FromPy, py.IntoPy)
+pub struct Settings {
+    name: str,
+    sizes: Vec<u64>,
+}
+
+@derive(py.FromPy, py.IntoPy)
+pub enum Shape {
+    Empty,
+    Dot(Point),
+    Size(i64, f64),
+    Group { members: Vec<Shape>, label: Option<str> },
+    Label(str),
+}
+
+@derive(py.FromPy, py.IntoPy, Copy)
+pub struct Wrapped<T> { value: T }
+
+/// An enum whose variants look alike and contain it.
+@derive(py.FromPy, py.IntoPy)
+pub enum Tree {
+    Leaf(i64),
+    Pair(Box<Tree>, Box<Tree>),
+    Many(Vec<Tree>),
+    Kept(Tagged),
+}
+
+/// An enum with a variant that is the enum itself.
+@derive(py.FromPy, py.IntoPy)
+pub enum Expression {
+    Number(i64),
+    Minus(Box<Expression>),
+}
+
+/// A struct that holds an object.
+@derive(py.FromPy, py.IntoPy)
+pub struct Tagged {
+    tag: str,
+    value: py.Object,
+}
+
+/// Every conversion of a container, and what Blood does with objects.
+@derive(py.Module)
+pub service Objects {
+    fn echo_list(move v: Vec<i64>) -> Vec<i64>
+    fn echo_lists(move v: Vec<Vec<str>>) -> Vec<Vec<str>>
+    fn echo_set(move v: Set<i64>) -> Set<i64>
+    fn echo_dict(move v: Map<str, Vec<i64>>) -> Map<str, Vec<i64>>
+    fn echo_one(move v: (i64,)) -> (i64,)
+    fn echo_two(move v: (i64, str)) -> (i64, str)
+    fn echo_three(move v: (i64, i64, i64)) -> (i64, i64, i64)
+    fn echo_four(move v: (i64, i64, i64, i64)) -> (i64, i64, i64, i64)
+    fn echo_five(move v: (i64, i64, i64, i64, i64)) -> (i64, i64, i64, i64, i64)
+    fn echo_six(move v: (i64, i64, i64, i64, i64, i64)) -> (i64, i64, i64, i64, i64, i64)
+    fn echo_small(move v: Map<u8, u8>) -> Map<u8, u8>
+    fn echo_evens(move v: Vec<Even>) -> Vec<Even>
+    fn echo_point(v: Point) -> Point
+    fn echo_settings(move v: Settings) -> Settings
+    fn echo_shape(move v: Shape) -> Shape
+    fn echo_tree(move v: Tree) -> Tree
+    fn echo_expression(move v: Expression) -> Expression
+    fn echo_wrapped(move v: Wrapped<Vec<i64>>) -> Wrapped<Vec<i64>>
+    fn echo_maybe_point(v: Option<Point>) -> Option<Point>
+    fn echo_maybe_shape(move v: Option<Shape>) -> Option<Shape>
+    fn echo_tagged(move v: Tagged) -> Tagged
+    fn echo_tagged_shape(move v: (py.Object, Shape)) -> (py.Object, Shape)
+    fn echo_object(v: py.Object) -> py.Object
+    fn echo_objects(move v: Vec<py.Object>) -> Vec<py.Object>
+    fn echo_object_dict(move v: Map<str, py.Object>) -> Map<str, py.Object>
+    fn echo_maybe(v: Option<py.Object>) -> Option<py.Object>
+    fn echo_maybe_list(move v: Option<Vec<i64>>) -> Option<Vec<i64>>
+
+    fn set_of_lists() -> Set<Vec<i64>>
+    fn dict_of_lists() -> Map<Vec<i64>, i64>
+
+    fn gather(
+        first: i64,
+        @py.Module(args: true) rest: Vec<i64>,
+        @py.Module(default: "0") extra: i64,
+        @py.Module(kwargs: true) named: Map<str, i64>,
+    ) -> str
+    fn only_named(@py.Module(kwargs: true) named: Map<str, py.Object>) -> u64
+
+    fn attribute(o: py.Object, name: str) -> py.Object fails { py.Raised }
+    fn set_attribute(o: py.Object, name: str, v: py.Object) fails { py.Raised }
+    fn at(o: py.Object, key: py.Object) -> py.Object fails { py.Raised }
+    fn set_at(o: py.Object, key: py.Object, v: py.Object) fails { py.Raised }
+    fn call(function: py.Object) -> py.Object fails { py.Raised }
+    fn call_with(function: py.Object, move named: Map<str, py.Object>) -> py.Object fails { py.Raised }
+    fn method(o: py.Object, name: str, argument: py.Object) -> py.Object fails { py.Raised }
+    fn about(o: py.Object) -> (str, str, u64) fails { py.Raised }
+    fn is_none(o: py.Object) -> bool
+    fn is_a(o: py.Object, class: str) -> bool fails { py.Raised }
+    fn total(o: py.Object) -> i64 fails { py.Raised }
+    fn joined(parts: Vec<str>) -> str fails { py.Raised }
+    fn evaluate(code: str, move names: Map<str, i64>) -> py.Object fails { py.Raised }
+    fn number_or(o: py.Object, other: i64) -> i64
+    fn why(function: py.Object) -> Option<str>
+    fn raise_built_in(class: str, message: str) fails { py.Raised }
+    fn raise_object(o: py.Object) fails { py.Raised }
+    fn keep_and_release(o: py.Object) -> py.Object fails { py.Raised }
+    fn temporaries(count: u64) -> u64 fails { py.Raised }
+    fn escape_frame() -> py.Object fails { py.Raised }
+    fn fail_in_frame() fails { py.Raised }
+}
+
+pub layer Objects.Live: Objects needs { py.Python } {
+    fn echo_list(move v: Vec<i64>) -> Vec<i64> { v }
+    fn echo_lists(move v: Vec<Vec<str>>) -> Vec<Vec<str>> { v }
+    fn echo_set(move v: Set<i64>) -> Set<i64> { v }
+    fn echo_dict(move v: Map<str, Vec<i64>>) -> Map<str, Vec<i64>> { v }
+    fn echo_one(move v: (i64,)) -> (i64,) { v }
+    fn echo_two(move v: (i64, str)) -> (i64, str) { v }
+    fn echo_three(move v: (i64, i64, i64)) -> (i64, i64, i64) { v }
+    fn echo_four(move v: (i64, i64, i64, i64)) -> (i64, i64, i64, i64) { v }
+    fn echo_five(move v: (i64, i64, i64, i64, i64)) -> (i64, i64, i64, i64, i64) { v }
+    fn echo_six(move v: (i64, i64, i64, i64, i64, i64)) -> (i64, i64, i64, i64, i64, i64) { v }
+    fn echo_small(move v: Map<u8, u8>) -> Map<u8, u8> { v }
+    fn echo_evens(move v: Vec<Even>) -> Vec<Even> { v }
+    fn echo_point(v: Point) -> Point { v }
+    fn echo_settings(move v: Settings) -> Settings { v }
+    fn echo_shape(move v: Shape) -> Shape { v }
+    fn echo_tree(move v: Tree) -> Tree { v }
+    fn echo_expression(move v: Expression) -> Expression { v }
+    fn echo_wrapped(move v: Wrapped<Vec<i64>>) -> Wrapped<Vec<i64>> { v }
+    fn echo_maybe_point(v: Option<Point>) -> Option<Point> { v }
+    fn echo_maybe_shape(move v: Option<Shape>) -> Option<Shape> { v }
+    fn echo_tagged(move v: Tagged) -> Tagged { v }
+    fn echo_tagged_shape(move v: (py.Object, Shape)) -> (py.Object, Shape) { v }
+    fn echo_object(v: py.Object) -> py.Object { v }
+    fn echo_objects(move v: Vec<py.Object>) -> Vec<py.Object> { v }
+    fn echo_object_dict(move v: Map<str, py.Object>) -> Map<str, py.Object> { v }
+    fn echo_maybe(v: Option<py.Object>) -> Option<py.Object> { v }
+    fn echo_maybe_list(move v: Option<Vec<i64>>) -> Option<Vec<i64>> { v }
+
+    fn set_of_lists() -> Set<Vec<i64>> {
+        let out: Set<Vec<i64>> = Set.new()
+        let _ = out.insert([1])
+        out
+    }
+    fn dict_of_lists() -> Map<Vec<i64>, i64> {
+        let out: Map<Vec<i64>, i64> = Map.new()
+        let _ = out.insert([1], 1)
+        out
+    }
+
+    fn gather(first: i64, rest: Vec<i64>, extra: i64, named: Map<str, i64>) -> str {
+        let words: Vec<str> = ["$first", "$extra"]
+        for n in rest { words.push("$n") }
+        for name in named.keys_view() { words.push("$name=${named.get(name) ?? 0}") }
+        std.text.join(words, " ")
+    }
+    fn only_named(named: Map<str, py.Object>) -> u64 { named.len() }
+
+    fn attribute(o: py.Object, name: str) -> py.Object fails { py.Raised } { o.attribute(name)? }
+    fn set_attribute(o: py.Object, name: str, v: py.Object) fails { py.Raised } { o.set_attribute(name, v)? }
+    fn at(o: py.Object, key: py.Object) -> py.Object fails { py.Raised } { o.at(key)? }
+    fn set_at(o: py.Object, key: py.Object, v: py.Object) fails { py.Raised } { o.set_at(key, v)? }
+    fn call(function: py.Object) -> py.Object fails { py.Raised } { function.call(())? }
+    fn call_with(function: py.Object, move named: Map<str, py.Object>) -> py.Object fails { py.Raised } {
+        function.call_with((1i64, "two"), move named)?
+    }
+    fn method(o: py.Object, name: str, argument: py.Object) -> py.Object fails { py.Raised } {
+        o.method(name, (argument,))?
+    }
+    fn about(o: py.Object) -> (str, str, u64) fails { py.Raised } { (o.text()?, o.repr()?, o.len()?) }
+    fn is_none(o: py.Object) -> bool { o.is_none() }
+    fn is_a(o: py.Object, class: str) -> bool fails { py.Raised } { o.is_instance(py.builtin(class)?)? }
+    fn total(o: py.Object) -> i64 fails { py.Raised } {
+        let sum: i64 = 0
+        let items = o.iter()?
+        while items.next()? is .Some(item) {
+            let n: i64 = item.to()?
+            sum = sum + n
+        }
+        sum
+    }
+    fn joined(parts: Vec<str>) -> str fails { py.Raised } {
+        py.import_module("os.path")?.attribute("sep")?.method("join", (parts.clone(),))?.to()?
+    }
+    fn evaluate(code: str, move names: Map<str, i64>) -> py.Object fails { py.Raised } { py.eval(code, move names)? }
+    fn number_or(o: py.Object, other: i64) -> i64 { try { o.to()? } catch { py.Raised {} => other } }
+    fn why(function: py.Object) -> Option<str> {
+        try {
+            let _ = function.call(())?
+            .None
+        } catch {
+            py.Raised {} => match py.caught() {
+                .Some(error) => try { .Some(error.repr()?) } catch { py.Raised {} => .None }
+                .None => .None
+            }
+        }
+    }
+    fn raise_built_in(class: str, message: str) fails { py.Raised } { fail py.error(class, message) }
+    fn raise_object(o: py.Object) fails { py.Raised } { fail py.raise(o) }
+    fn keep_and_release(o: py.Object) -> py.Object fails { py.Raised } {
+        let pair: Vec<py.Object> = [o, o]
+        let kept = py.frame { => py.Object.of(pair.clone())?.keep()? }?
+        let first = kept.object()?.at(0u64)?
+        let list = kept.release()?
+        if first.to<Option<py.Object>>()? is .None { fail py.error("ValueError", "it was None") }
+        list
+    }
+    fn temporaries(count: u64) -> u64 fails { py.Raised } {
+        let total: u64 = 0
+        for i in 0..count { total = total + py.frame { => py.Object.of(i % 1000 + 1000)?.to<u64>()? }? }
+        total
+    }
+    fn escape_frame() -> py.Object fails { py.Raised } { py.frame { => py.Object.of(1i64)? }? }
+    fn fail_in_frame() fails { py.Raised } { let _ = py.frame { => py.Object.of(1i64)?.attribute("missing")? }? }
+}
