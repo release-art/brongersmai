@@ -80,12 +80,12 @@ Each odd part of the design has a cause in Blood 0.0.26. Check these when Blood 
 - **Async calls share asyncio's threads,** unless `async_threads` gives the extension its own. A call with a stream always gets
   its own: it waits for Python, which may need a shared thread to go on.
 - **An async method that only reads gets a copy,** so that calls overlap.
-- **A release is a tag.** Pushing `v0.1.0` runs all of CI, and then publishes to Test PyPI and PyPI. They trust the
+- **A release is a tag.** Pushing `v0.0.1` runs all of CI, and then publishes to Test PyPI and PyPI. They trust the
   workflow, so there is no password to keep. Merging publishes nothing.
 - **The example is the template.** Copying `examples/word-count` replaces a generator, and CI builds its wheels.
 - **Apache-2.0, and MIT for `tools/`.** Blood is MIT, and could then absorb the tools. Its runtime is linked into every extension,
   so the build adds its licence, its third-party notices and ours.
-- **CI runs on Linux.** macOS runners cost more on a private repository, so the macOS job is started by hand.
+- **CI tests everything on Linux, and the example's wheels on macOS too.** The full tests run on macOS locally.
 
 ## Speed
 

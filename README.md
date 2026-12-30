@@ -39,7 +39,7 @@ pub layer Text.Live: Text {
 - **One wheel** per platform runs on Python 3.11 and every later version. Your users don't need Blood.
 
 **Not for production.** Blood is pre-alpha and says so itself, and so is this. A call costs more than in PyO3, by about
-25 to 160 ns ([measurements](PLAN.md#speed)), which matters only for tiny functions called in tight loops.
+25 to 160 ns ([measurements](https://github.com/release-art/brongersmai/blob/main/PLAN.md#speed)), which matters only for tiny functions called in tight loops.
 
 ## Get started
 
@@ -49,38 +49,37 @@ You need:
 - Python 3.11 or later.
 - A C compiler: Xcode's command line tools, or clang 16 or later on Linux.
 
-brongersmai isn't on PyPI yet, so this installs it from a checkout, and then builds the example:
+This builds the example. pip gets brongersmai from [PyPI](https://pypi.org/project/brongersmai/) by itself:
 
 ```bash
 git clone https://github.com/release-art/brongersmai
 cd brongersmai/examples/word-count
 ./install-blood.sh ~/.local/share/blood    # Blood 0.0.26, the only version that works
 export PATH="$HOME/.local/share/blood:$PATH"
-pip install "setuptools>=80" ../..
-pip install --no-build-isolation .
+pip install .
 python -c "import word_count; print(word_count.count('the quick brown fox'))"
 ```
 
-The example is also the template for your own project: [copy it](examples/word-count/README.md).
+The example is also the template for your own project: [copy it](https://github.com/release-art/brongersmai/blob/main/examples/word-count/README.md).
 
 ## Documentation
 
-- [User guide](docs/guide.md): functions, your own types, Python objects, classes, async, stubs and wheels.
-- [From PyO3](docs/from-pyo3.md): what each PyO3 feature is called here, and what is missing.
-- [Design](PLAN.md): how it works, and why.
-- [Changelog](CHANGELOG.md).
+- [User guide](https://github.com/release-art/brongersmai/blob/main/docs/guide.md): functions, your own types, Python objects, classes, async, stubs and wheels.
+- [From PyO3](https://github.com/release-art/brongersmai/blob/main/docs/from-pyo3.md): what each PyO3 feature is called here, and what is missing.
+- [Design](https://github.com/release-art/brongersmai/blob/main/PLAN.md): how it works, and why.
+- [Changelog](https://github.com/release-art/brongersmai/blob/main/CHANGELOG.md).
 
 ## Tools for Blood
 
 These work on any Blood project, and need nothing else from here:
 
-- [blood-style](tools/blood-style/README.md) formats Blood code, and checks names against Blood's style guide.
-- [blood-cov](tools/blood-cov/README.md) measures line coverage.
+- [blood-style](https://github.com/release-art/brongersmai/blob/main/tools/blood-style/README.md) formats Blood code, and checks names against Blood's style guide.
+- [blood-cov](https://github.com/release-art/brongersmai/blob/main/tools/blood-cov/README.md) measures line coverage.
 
 ## Contributing
 
-[CONTRIBUTING.md](CONTRIBUTING.md) says how to set up, test and send a change. Report vulnerabilities [in private](SECURITY.md).
+[CONTRIBUTING.md](https://github.com/release-art/brongersmai/blob/main/CONTRIBUTING.md) says how to set up, test and send a change. Report vulnerabilities [in private](https://github.com/release-art/brongersmai/blob/main/SECURITY.md).
 
 ## Licence
 
-[Apache-2.0](LICENSE), except `tools/`, which is [MIT](tools/LICENSE) like Blood itself.
+[Apache-2.0](https://github.com/release-art/brongersmai/blob/main/LICENSE), except `tools/`, which is [MIT](https://github.com/release-art/brongersmai/blob/main/tools/LICENSE) like Blood itself.

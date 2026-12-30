@@ -14,7 +14,7 @@ pdm run test        # pytest in parallel; 100% line and branch coverage
 
 - [AGENTS.md](AGENTS.md) has the rules for code, tests and docs, for people too. [PLAN.md](PLAN.md) has the design and its reasons.
 - New behaviour comes with a test, and a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) if a user would notice it.
-- CI runs on Linux with Python 3.11 and 3.15, and must be green.
+- CI must be green. It runs all of this on Linux with Python 3.11 and 3.15, and builds and tests the example's wheels on macOS too.
 - Your contribution is under the licence of what it changes: MIT in `tools/`, and Apache-2.0 elsewhere.
 - [docs/releasing.md](docs/releasing.md) says how to release.
 

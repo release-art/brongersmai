@@ -1,4 +1,4 @@
-# Publish a version: push a tag such as v0.1.0 on a commit of main. The tag is the version.
+# Publish a version: push a tag such as v0.0.1 on a commit of main. The tag is the version.
 
 name: Release
 

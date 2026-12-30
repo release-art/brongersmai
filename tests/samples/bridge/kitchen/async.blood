@@ -161,6 +161,9 @@ pub service TallyMethods {
     fn add(mut this: Tally, n: i64, @py.Methods(default: "0") ms: i64) -> i64
     @py.Async
     fn make(class: py.Object, count: i64) -> Tally
+    /// Count a stream's numbers in, or be -1 if it broke.
+    @py.Async
+    fn add_all(mut this: Tally, numbers: std.sync.Receiver<i64>)
     /// Count down to 0, without changing it.
     @py.Async
     fn countdown(this: Tally, out: std.sync.Sink<Tally>)
@@ -181,6 +184,11 @@ pub layer TallyMethods.Live: TallyMethods needs { std.tasks.Tasks } {
         this.count
     }
     fn make(class: py.Object, count: i64) -> Tally { Tally { count } }
+    fn add_all(mut this: Tally, numbers: std.sync.Receiver<i64>) {
+        this.count = 0
+        while next_of(numbers) is .Some(n) { this.count += n }
+        if std.tasks.scope_cancelled() { this.count = -1 }
+    }
     fn countdown(this: Tally, out: std.sync.Sink<Tally>) {
         let count = this.count
         while count > 0 && out.send(Tally { count }) is .Ok(_) { count -= 1 }

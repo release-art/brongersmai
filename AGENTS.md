@@ -16,9 +16,9 @@ The project is open source: nothing private (other repositories, local paths, cl
 - **Docs.** File and folder names are kebab case (README.md, PLAN.md and the like excepted). Keep them short: say what was decided and why, and link to the code rather than describe it.
 - **Claims.** When the maintainer states or disputes a fact, check it against sources before recording it as settled.
 - **House style.** Plain, direct British English in short, complete sentences. Lead with the result.
-- **Pull requests.** Work on a branch, and run both gates in full on Python 3.11 and 3.15 before opening one. CI must be green on Linux; a failure only seen there gets a cause, not a retry. Never merge, rebase or force-push.
+- **Pull requests.** Work on a branch, and run both gates in full on Python 3.11 and 3.15 before opening one. CI must be green; a failure only seen there gets a cause, not a retry. Never merge, rebase or force-push.
 - **Blood's developers hear nothing** until the bindings are open source. Put each bug or request in [docs/upstream-issues.md](docs/upstream-issues.md), ready to post, with a minimal reproduction. Search their issues first, open and closed, and leave out anything already reported.
-- **CI stays on Linux.** macOS jobs cost more and run only when the maintainer starts them. Check macOS locally.
+- **CI on macOS only builds and tests the example's wheels.** Run the full gates on macOS locally.
 
 ### When to stop and ask
 

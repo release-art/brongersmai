@@ -54,8 +54,11 @@ async def up_to(count: int, error: BaseException | None = None) -> AsyncGenerato
     """The numbers up to `count`, and then an error."""
     for number in range(count):
         yield number
-    if error:
-        raise error
+    try:
+        if error:
+            raise error
+    finally:
+        del error  # its traceback refers to this frame
 
 
 class Endless:
@@ -275,6 +278,19 @@ def test_a_function_needn_t_read_a_whole_stream(waiting: ModuleType) -> None:
     run(main())
 
 
+def test_a_function_that_ended_takes_nothing_from_a_stream_that_won_t_stop(waiting: ModuleType) -> None:
+    async def stubborn() -> AsyncGenerator[int, None]:
+        try:
+            await asyncio.sleep(LONG)
+        except asyncio.CancelledError:
+            yield 1
+
+    async def main() -> None:
+        assert await waiting.total(stubborn(), limit=0) == (0, False)
+
+    run(main())
+
+
 @pytest.mark.parametrize("error", [ConnectionError("broken"), asyncio.CancelledError("broken")])
 @pytest.mark.parametrize("count", [0, 3, 1_000])
 def test_a_stream_that_breaks_never_looks_complete(waiting: ModuleType, count: int, error: BaseException) -> None:
@@ -287,14 +303,14 @@ def test_a_stream_that_breaks_never_looks_complete(waiting: ModuleType, count: i
     run(main())
 
 
-def test_the_function_can_tell_that_a_stream_broke(waiting: ModuleType) -> None:
+def test_the_function_can_tell_that_a_stream_broke(sink: ModuleType) -> None:
     async def main() -> None:
-        call = waiting.total(up_to(3, ConnectionError()))
-        with pytest.raises(ConnectionError) as raised:
-            await call
-        frames = [each.frame.f_locals for each in raised.traceback]
-        call = next(each["self"] for each in frames if "unfinished" in each)
-        assert call._work.result() == ((3, True), None)
+        tally = sink.Tally()
+        with pytest.raises(ConnectionError):
+            await tally.add_all(up_to(3, ConnectionError()))
+        assert tally.count == -1
+        await tally.add_all(up_to(3))
+        assert tally.count == 3
 
     run(main())
 
@@ -352,6 +368,42 @@ def test_streams_keep_nothing(waiting: ModuleType) -> None:
             await asyncio.sleep(0.01)
 
     check_that_nothing_is_kept(lambda times: run(main(times)), ())
+
+
+def test_a_call_that_fails_needs_no_garbage_collector(waiting: ModuleType) -> None:
+    async def error_of(call: Coroutine[Any, Any, object]) -> weakref.ref[BaseException]:
+        try:
+            await call
+        except BaseException as error:
+            return weakref.ref(error)
+        raise AssertionError("the call didn't fail")
+
+    calls: list[Callable[[], Coroutine[Any, Any, object]]] = [
+        lambda: waiting.crash(),
+        lambda: waiting.total(up_to(3, BrokenError())),
+        lambda: collect(waiting.doubled(up_to(3, BrokenError()))),
+        lambda: collect(waiting.numbers(3, fail_at=1)),
+        lambda: collect(waiting.numbers(3, crash_at=1)),
+        lambda: cancel(waiting.nap(LONG)),
+        lambda: cancel(waiting.total(Endless(3))),
+    ]
+    gc.disable()
+    try:
+        assert [run(error_of(call()))() for call in calls] == [None] * len(calls)
+    finally:
+        gc.enable()
+
+
+class BrokenError(Exception):
+    """Built-in exceptions can't have weak references."""
+
+
+async def cancel(call: Coroutine[Any, Any, object]) -> None:
+    """Cancel a call that has begun."""
+    task = asyncio.ensure_future(call)
+    await asyncio.sleep(0.05)
+    task.cancel()
+    await task
 
 
 def test_the_garbage_collector_sees_a_call(waiting: ModuleType) -> None:

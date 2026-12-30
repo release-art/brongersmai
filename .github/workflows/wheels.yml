@@ -7,7 +7,7 @@ on:
     branches: [main]
   pull_request:
   workflow_call:  # by release.yml
-  workflow_dispatch: {}  # this also runs the macOS job, which costs more
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -74,7 +74,6 @@ jobs:
       - run: bin/check-wheel.sh wheelhouse/*.whl
 
   macos:
-    if: github.event_name == 'workflow_dispatch'
     needs: package
     runs-on: macos-15
     steps:

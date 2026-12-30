@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.1] - 2026-12-30
+
+The first release. It works with Blood 0.0.26 only.
+
 ### Added
 
 - Functions: a Blood `service` becomes a Python module, with signatures, defaults, docs, numbers, strings, bytes,
@@ -24,3 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Wheels: extensions run on every processor of their kind, and carry the licences of Blood and brongersmai.
 - `tools/blood-cov`: line coverage for Blood code.
 - `tools/blood-style`: naming checks and a formatter for Blood code.
+
+[Unreleased]: https://github.com/release-art/brongersmai/compare/v0.0.1...HEAD
+[0.0.1]: https://github.com/release-art/brongersmai/releases/tag/v0.0.1

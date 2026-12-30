@@ -5,7 +5,7 @@ standard library.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterable, Callable, Coroutine
+from collections.abc import AsyncGenerator, AsyncIterable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Protocol
 
@@ -38,14 +38,6 @@ class Job(Protocol):
         ...
 
 
-def _outcome(run: Callable[[], object]) -> tuple[object, BaseException | None]:
-    """Run a function. A future can't have a `StopIteration`, and complains about an error that nobody asks for."""
-    try:
-        return run(), None
-    except BaseException as error:  # it is raised where the call is awaited
-        return None, error
-
-
 async def _settle(*futures: asyncio.Future[Any]) -> None:
     """Wait until all of these are done, even if this task is cancelled meanwhile."""
     cancelled = None
@@ -54,8 +46,11 @@ async def _settle(*futures: asyncio.Future[Any]) -> None:
             await asyncio.wait(pending)
         except asyncio.CancelledError as error:
             cancelled = error
-    if cancelled:
-        raise cancelled
+    try:
+        if cancelled:
+            raise cancelled
+    finally:
+        del cancelled  # its traceback refers to this frame
 
 
 class _Call:
@@ -65,8 +60,17 @@ class _Call:
         self._loop = asyncio.get_running_loop()
         self._job = job
         self._pool = pool
-        self._work = self._loop.run_in_executor(pool, _outcome, job.run)
-        self._feeders = [self._loop.create_task(self._feed(each)) for each in stream]
+        self._value: object = None
+        self._error: BaseException | None = None
+        self._work = self._loop.run_in_executor(pool, self._run)
+        self._feeder = self._loop.create_task(self._feed(*stream)) if stream else None
+
+    def _run(self) -> None:
+        # A future can't have a `StopIteration`, and complains about an error that nobody asks for.
+        try:
+            self._value = self._job.run()
+        except BaseException as error:  # it is raised where the call is awaited
+            self._error = error
 
     async def _feed(self, stream: AsyncIterable[object]) -> None:
         try:
@@ -88,28 +92,30 @@ class _Call:
 
     async def result(self) -> object:
         await asyncio.wait([self._work])
-        for feeder in self._feeders:
-            unfinished = feeder.cancel()
-            await asyncio.wait([feeder])
+        if self._feeder:
+            unfinished = self._feeder.cancel()
+            await asyncio.wait([self._feeder])
             # Whatever the function made of a stream that broke, it didn't have all of it.
-            if not (unfinished and feeder.cancelled()):
-                feeder.result()
-        value, error = self._work.result()
-        try:
-            if error:
-                raise error
-            return value
-        finally:
-            del error  # its traceback refers to this frame
+            if not (unfinished and self._feeder.cancelled()):
+                self._feeder.result()
+        if self._error:
+            raise self._error
+        return self._value
 
     async def stop(self) -> None:
         """Leave no thread and no task behind."""
-        for feeder in self._feeders:
-            feeder.cancel()
-        if self._job.cancel():
-            await _settle(self._work, *self._feeders)
-        else:  # it never will begin, and may wait for a thread for long
-            await _settle(*self._feeders)
+        futures: list[asyncio.Future[Any]] = []
+        if self._feeder:
+            self._feeder.cancel()
+            futures.append(self._feeder)
+        if self._job.cancel():  # else it never will begin, and may wait for a thread for long
+            futures.append(self._work)
+        try:
+            await _settle(*futures)
+        finally:
+            # An error's traceback refers to this call. If that referred to the error, both would wait for the
+            # garbage collector.
+            self._feeder = self._error = None
 
 
 class Driver:
