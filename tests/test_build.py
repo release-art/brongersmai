@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import subprocess
 import textwrap
 from pathlib import Path
 from types import ModuleType
@@ -11,7 +12,7 @@ from setuptools import Extension
 
 from brongersmai import BloodExtension, BuildError, Error
 
-from tests.conftest import ROOT, build, build_small
+from tests.conftest import ROOT, build, build_small, extension_file
 
 PLAIN = """\
     #include <Python.h>
@@ -162,3 +163,108 @@ def test_an_editable_build_puts_the_extension_and_its_stubs_in_the_project(
         "shop/word_count/py.typed",
         "shop/word_count/THIRD-PARTY-LICENSES.txt",
     }
+
+
+def _write(folder: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(textwrap.dedent(text))
+
+
+def test_a_project_can_use_the_packages_in_its_workspace(
+    blood: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    # A package that is downloaded, and needs a grant for another.
+    published = tmp_path / "published"
+    source = f'source: .Git {{ url: "{published.as_uri()}", tag: "v1"'
+    _write(
+        published,
+        {
+            "rates/package.blood": f"""\
+                Package {{
+                    name: "rates"
+                    caps: [.Clock]
+                    deps: [Dep {{ name: "ticks", {source}, path: "ticks" }}, caps: [.Clock] }}]
+                }}
+                """,
+            "rates/rates.blood": """\
+                namespace rates
+
+                pub fn doubled(n: i64) -> i64 needs { std.sys.Clock } { if ticks.passed() { n * 2 } else { n } }
+                """,
+            "ticks/package.blood": 'Package { name: "ticks", caps: [.Clock] }\n',
+            "ticks/ticks.blood": """\
+                namespace ticks
+
+                pub fn passed() -> bool needs { std.sys.Clock } { let start = std.sys.Clock.now()
+                    std.sys.Clock.now() >= start }
+                """,
+        },
+    )
+    git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+    git += ["-c", "tag.gpgsign=false"]
+    for command in (["init", "--quiet"], ["add", "."], ["commit", "--quiet", "-m", "One"], ["tag", "v1"]):
+        subprocess.run([*git, *command], cwd=published, check=True)
+
+    project = tmp_path / "project"
+    _write(
+        project,
+        {
+            "workspace.blood": """\
+                Workspace {
+                    members: ["shop", "libs/*", "build/py"]
+                    toolchain: "0.0.1"
+                    grants: [Grant { via: ["rates", "ticks"], caps: [.Clock] }]
+                }
+                """,
+            "libs/money/package.blood": 'Package { name: "money", caps: [] }\n',
+            "libs/money/money.blood": "namespace money\n\npub fn cents(euros: i64) -> i64 { euros * 100 }\n",
+            "shop/package.blood": f"""\
+                Package {{
+                    name: "shop"
+                    caps: [.Clock]
+                    deps: [
+                        Dep {{ name: "py", allow_ffi: true }},
+                        Dep {{ name: "money" }},
+                        Dep {{ name: "rates", {source}, path: "rates" }}, caps: [.Clock] }},
+                    ]
+                }}
+                """,
+            "shop/shop.blood": """\
+                namespace shop
+
+                @derive(py.Module)
+                pub service Shop { fn price(euros: i64) -> i64 }
+
+                pub layer Shop.Live: Shop needs { std.sys.Clock } {
+                    fn price(euros: i64) -> i64 { rates.doubled(money.cents(euros)) }
+                }
+
+                test "a euro has a hundred cents" { assert money.cents(2) == 200 }
+                """,
+        },
+    )
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("BLOOD_PKG_CACHE", str(tmp_path / "packages"))
+    monkeypatch.setenv("BLOOD_PKG_ALLOW_LOCAL", "1")
+    with pytest.raises(BuildError):
+        build(tmp_path / "out", [BloodExtension("shop", "shop", "shop.Shop")])
+    assert "blood pkg lock" in capfd.readouterr().err
+
+    # Blood's own tools work in the project, as the build has put the bridge there.
+    monkeypatch.setenv("BLOOD_TOOLCHAIN", "local")
+    for arguments in (["pkg", "lock"], ["check"], ["test", "shop"]):
+        subprocess.run([blood, *arguments], check=True)
+    monkeypatch.delenv("BLOOD_TOOLCHAIN")
+
+    extension = BloodExtension("shop", "shop", "shop.Shop")
+    assert extension.depends == [
+        "libs/money/money.blood",
+        "libs/money/package.blood",
+        "package.lock",
+        "shop/package.blood",
+        "shop/shop.blood",
+        "workspace.blood",
+    ]
+    build(tmp_path / "out", [extension])
+    assert _import(extension_file(tmp_path / "out", "shop")).price(3) == 600

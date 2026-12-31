@@ -78,6 +78,7 @@ with_tax(price, rate=0.2)
 | `Vec<T>` | any sequence but a `str`; a `list` as a result |
 | `Set<T>`, `Map<K, V>`, tuples of up to 6 | `set`, `dict`, `tuple` |
 | `Box<T>` | what `T` is |
+| A type with a rule, `type Sides = u32 where self >= 3` | as the type it refines; [breaking the rule](#types-with-a-rule) is a `ValueError` |
 | [Your own types](#your-own-types), [`py.Object`](#python-objects), [classes](#classes) | |
 
 **Parameters.** Settings go in `@py.Module(..)` in front of the parameter:
@@ -115,10 +116,14 @@ pub enum Shape {
     Circle { center: Point, radius: f64 },
 }
 
+pub type Sides = u32 where self >= 3
+
 /// Shapes, as plain Python data.
 @derive(py.Module)
 pub service Shapes {
     fn area(shape: Shape) -> f64
+    /// The angle in each corner of a regular polygon.
+    fn corner(sides: Sides) -> f64
     fn unit() -> Shape
 }
 
@@ -129,6 +134,10 @@ pub layer Shapes.Live: Shapes {
             .Size(width, height) => width * height
             .Circle { radius, .. } => 3.0 * radius * radius // near enough
         }
+    }
+    fn corner(sides: Sides) -> f64 {
+        let count: u32 = sides
+        180.0 - 360.0 / count.to_f64()
     }
     fn unit() -> Shape { .Circle { center: Point { x: 0.0, y: 0.0 }, radius: 1.0 } }
 }
@@ -147,6 +156,29 @@ pub layer Shapes.Live: Shapes {
 - **Another name in Python:** `@py.FromPy(name: "class")` and `@py.IntoPy(name: "class")` on the field.
 - **By hand:** implement `py.FromPy` and `py.IntoPy`, which convert from and to a `py.Val`. Add
   `fn hint(mut known: py.Hints) -> str` to give the type for the [stubs](#type-stubs), such as `"datetime.date"`.
+
+### Types with a rule
+
+Blood checks the rule of a type such as `Sides` for you: in parameters, results, attributes and the fields of your types.
+
+```pycon
+>>> shop.shapes.corner(4)
+90.0
+>>> shop.shapes.corner(2)
+Traceback (most recent call last):
+ValueError: argument 'sides': expected Sides (self >= 3)
+```
+
+Inside a container, as in `Vec<Sides>` or `Option<Sides>`, the type needs `py.FromPy` and `py.IntoPy` by hand, as Blood can't derive
+them for it. They are used only there:
+
+```blood
+impl py.FromPy for Sides {
+    fn from_val(move v: py.Val) -> Sides fails { py.Mismatch } {
+        Sides.check(py.FromPy.from_val<u32>(move v)?) ?? fail py.Mismatch.Value("too few sides")
+    }
+}
+```
 
 ## Python objects
 
@@ -337,6 +369,23 @@ so calls overlap. With `mut this` the instance is on loan until the call ends.
 
 **Limits.** It works with asyncio only. `inspect.iscoroutinefunction` says no to these functions: wrap one in an `async def` for a
 framework that asks. A crash is raised up to 0.1 s late.
+
+## Other packages
+
+List the project's packages in a `workspace.blood` next to `setup.py`, with `build/py`: that is the `py` package, which every build
+puts there.
+
+```text
+Workspace { members: ["shop", "libs/*", "build/py"] }
+```
+
+- **Blood's tools** then work in the project, after its first build: `blood check`, `blood test` and the like.
+- **Your own packages,** such as those in `libs/`, can be in `deps` of the extension's `package.blood`.
+- **Blood's packages and other people's** too, such as `Dep { name: "regex", source: .Blood }`. Run `blood pkg lock` after a change, and
+  commit the `package.lock`.
+- **Grants** go in `workspace.blood`. `blood pkg add http` prints those that `http` needs.
+
+An extension is always built with the Blood version that brongersmai needs, whatever `toolchain` says.
 
 ## Type stubs
 

@@ -258,15 +258,14 @@ priv fn struct_field(
     let place: std.meta.Expr = quote { $this.$(f.name) }
     if std.meta.attr_bool(f.attrs, "get")? {
         let copy = std.meta.copy_expr(mut b, place)
-        let body: std.meta.Expr = quote { $ret::<$(f.ty)>($copy) }
+        let body = returned(mut b, s, f.ty, copy)?
         let number = add_with_value(mut b, s, self_t, [], false, body, mut members)?
         put(mut members.fields, ["getter", number, name.clone(), f.doc.trim(), "self", "", "/", ""])
         members.field_hints.append_cloned([std.meta.str_lit(mut b, ""), hint_of_type(mut b, s, "result", f.ty)?])
     }
     if std.meta.attr_bool(f.attrs, "set")? {
-        let arg = std.meta.declared_use(s, "py.internal.arg")?
         let first = std.meta.param(mut b, 1)
-        let value: std.meta.Expr = quote { $arg::<$(f.ty)>($first + 1u64)? }
+        let value = argument(mut b, s, f.ty, quote { $first + 1u64 })?
         let to = std.meta.local(mut b, "py_to")
         let assign: std.meta.Expr = quote { $place = move $to }
         let unit_t = std.meta.push_ty(mut b, .Unit)
@@ -359,14 +358,13 @@ priv fn subclass(
     put(mut members.variants, names)
     put(mut members.variants, [""])
 
-    let arg = std.meta.declared_use(s, "py.internal.arg")?
     let ret = std.meta.declared_use(s, "py.internal.ret")?
     let first = std.meta.param(mut b, 1)
     let steps: Vec<std.meta.Step> = []
     for i in 0..w.fields.len() {
         let f = w.fields[i]
         let index = std.meta.u64_lit(mut b, i)
-        let value: std.meta.Expr = quote { $arg::<$(f.ty)>($first + $index)? }
+        let value = argument(mut b, s, f.ty, quote { $first + $index })?
         steps.push(.Let { name: "py_e_${f.name}", ty: f.ty, value })
     }
     let made = variant_of(mut b, s.target, w)
@@ -390,7 +388,7 @@ priv fn subclass(
         let pattern = variant_pattern(mut b, s.target, w)
         let field = std.meta.local(mut b, "py_e_${f.name}")
         let copy = std.meta.copy_expr(mut b, field)
-        let found: std.meta.Expr = quote { $ret::<$(f.ty)>($copy) }
+        let found = returned(mut b, s, f.ty, copy)?
         // Only `__new__` of another variant's class can make an instance of this one with that variant's value.
         let unit_t = std.meta.push_ty(mut b, .Unit)
         let unit = std.meta.unit(mut b)

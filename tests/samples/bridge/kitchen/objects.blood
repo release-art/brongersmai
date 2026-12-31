@@ -52,6 +52,39 @@ pub struct Tagged {
     value: py.Object,
 }
 
+pub type Month = u8 where self >= 1 && self <= 12
+/// A rule on top of another.
+pub type Summer = Month where self >= 6 && self <= 8
+pub type Tag = str where self != ""
+
+/// Only for containers: a parameter is converted by the rule.
+impl py.FromPy for Month {
+    fn from_val(move v: py.Val) -> Month fails { py.Mismatch } {
+        Month.check(py.FromPy.from_val<u8>(move v)?) ?? fail py.Mismatch.Value("not a month")
+    }
+    fn hint(mut known: py.Hints) -> str { "int" }
+}
+
+impl py.IntoPy for Month {
+    fn into_val(move v: Month) -> py.Val {
+        let number: u8 = v
+        py.IntoPy.into_val<u8>(number)
+    }
+    fn hint(mut known: py.Hints) -> str { "int" }
+}
+
+/// Read from a dict, whose values must keep the rules.
+@py.FromPy(keys: true)
+@derive(py.FromPy, py.IntoPy)
+pub struct Holiday { name: Tag, month: Summer }
+
+@derive(py.FromPy, py.IntoPy)
+pub enum Date {
+    Month(Month),
+    Day(Month, u8),
+    Named(Tag),
+}
+
 /// Every conversion of a container, and what Blood does with objects.
 @derive(py.Module)
 pub service Objects {
@@ -82,6 +115,13 @@ pub service Objects {
     fn echo_object_dict(move v: Map<str, py.Object>) -> Map<str, py.Object>
     fn echo_maybe(v: Option<py.Object>) -> Option<py.Object>
     fn echo_maybe_list(move v: Option<Vec<i64>>) -> Option<Vec<i64>>
+
+    fn echo_month(@py.Module(default: "1") v: Month) -> Month
+    fn echo_summer(v: Summer) -> Summer
+    fn echo_tag(move v: Tag) -> Tag
+    fn echo_holiday(move v: Holiday) -> Holiday
+    fn echo_date(move v: Date) -> Date
+    fn echo_months(move v: Vec<Month>) -> Vec<Month>
 
     fn set_of_lists() -> Set<Vec<i64>>
     fn dict_of_lists() -> Map<Vec<i64>, i64>
@@ -146,6 +186,12 @@ pub layer Objects.Live: Objects needs { py.Python } {
     fn echo_maybe(v: Option<py.Object>) -> Option<py.Object> { v }
     fn echo_maybe_list(move v: Option<Vec<i64>>) -> Option<Vec<i64>> { v }
 
+    fn echo_month(v: Month) -> Month { v }
+    fn echo_summer(v: Summer) -> Summer { v }
+    fn echo_tag(move v: Tag) -> Tag { v }
+    fn echo_holiday(move v: Holiday) -> Holiday { v }
+    fn echo_date(move v: Date) -> Date { v }
+    fn echo_months(move v: Vec<Month>) -> Vec<Month> { v }
     fn set_of_lists() -> Set<Vec<i64>> {
         let out: Set<Vec<i64>> = Set.new()
         let _ = out.insert([1])

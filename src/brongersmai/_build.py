@@ -24,7 +24,12 @@ _HERE = Path(__file__).parent
 _SHIM = _HERE / "shim.c"
 _ASYNC = _HERE / "_async.py"
 _BRIDGE = _HERE / "py"
+# Where a project gets a copy of the bridge, so that Blood's own tools find it there too.
+_PROJECT_BRIDGE = Path("build/py")
 _LICENCES = _HERE / "THIRD-PARTY-LICENSES.txt"
+# The project's, next to `setup.py`: setuptools runs there.
+_SETTINGS = Path("workspace.blood")
+_LOCK = Path("package.lock")
 
 
 class Error(Exception):
@@ -44,6 +49,9 @@ class BloodExtension(Extension):
     a class of the module to the service with its methods, or to `None`. A class comes after the one it derives from.
     Each service needs a layer called `Live`. `async_threads` is how many calls of `py.Async` functions can run at
     once: without it they share the threads of `asyncio.to_thread`.
+
+    If there is a `workspace.blood` next to `setup.py`, the extension can use all that it lists: the project's other
+    packages, and with `package.lock` those of others.
     """
 
     def __init__(
@@ -56,9 +64,8 @@ class BloodExtension(Extension):
         classes: Mapping[str, str | None] | None = None,
         async_threads: int | None = None,
     ) -> None:
-        files = sorted(path.as_posix() for path in Path(package).rglob("*") if path.is_file())
+        self.blood_workspace = _workspace(Path(package), service.partition(".")[0])
         init = f"PyInit_{name.rpartition('.')[2]}"
-        self.package = Path(package)
         self.service = service
         self.submodules = dict(submodules or {})
         self.classes = dict(classes or {})
@@ -68,11 +75,20 @@ class BloodExtension(Extension):
             ("BRONGERSMAI_UNITS", str(units)),
             ("BRONGERSMAI_ASYNC_THREADS", str(async_threads or 0)),
         ]
-        super().__init__(name, sources=[], depends=files, define_macros=macros, py_limited_api=True)
+        super().__init__(
+            name, sources=[], depends=self.blood_workspace.files(), define_macros=macros, py_limited_api=True
+        )
 
 
 class build_ext(_build_ext):  # noqa: N801  setuptools' own name, which the user passes to `cmdclass`
     """setuptools' `build_ext`, which also builds any `BloodExtension`. With `--debug`, Blood code gets symbols."""
+
+    def run(self) -> None:
+        """Build the extensions. A project with a workspace first gets the bridge, which `blood pkg lock` needs too."""
+        if _SETTINGS.exists():
+            shutil.rmtree(_PROJECT_BRIDGE, ignore_errors=True)
+            shutil.copytree(_BRIDGE, _PROJECT_BRIDGE)
+        super().run()
 
     def build_extension(self, ext: Extension) -> None:
         """Compile the Blood code to a static library, then let setuptools build the shim and link the two."""
@@ -122,8 +138,40 @@ def _without_x86(command: Sequence[str]) -> list[str]:
     return re.sub(r"-arch\0x86_64\0", "", "\0".join([*command, ""])).split("\0")[:-1]
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Workspace:
+    """A Blood workspace: what its `workspace.blood` says, and the folders of its packages but the bridge."""
+
+    settings: str
+    packages: Mapping[str, Path]
+
+    def files(self) -> list[str]:
+        """Every file that a build of it reads."""
+        files = [path for folder in self.packages.values() for path in folder.rglob("*")]
+        return sorted(path.as_posix() for path in (_SETTINGS, _LOCK, *files) if path.is_file())
+
+
+def _workspace(package: Path, name: str) -> _Workspace:
+    """The project's own workspace, or one for only this package."""
+    if not _SETTINGS.exists():
+        return _Workspace(
+            settings=f'Workspace {{ members: ["{name}", "{_PROJECT_BRIDGE}"] }}\n', packages={name: package}
+        )
+    settings = _SETTINGS.read_text(encoding="utf-8")
+    patterns = re.findall(r'"([^"]+)"', "".join(re.findall(r"members:\s*\[(.*?)\]", settings, re.DOTALL)))
+    folders = {path for pattern in patterns for path in Path().glob(pattern) if (path / "package.blood").is_file()}
+    packages = {path.as_posix(): path for path in folders - {_PROJECT_BRIDGE}}
+    return _Workspace(settings=settings, packages=packages)
+
+
+def _with_glue(settings: str) -> str:
+    """Add the generated package to a workspace, and our version of Blood in place of any other."""
+    without = re.sub(r'toolchain:\s*"[^"]*",?', "", settings)
+    return re.sub(r"members:\s*\[", f'toolchain: "{BLOOD_VERSION}"\n    members: ["glue", ', without)
+
+
 def write_workspace(folder: Path, ext: BloodExtension) -> None:
-    """Write everything Blood needs into `folder`: the bridge, the user's package, and the code that joins them.
+    """Write everything Blood needs into `folder`: the bridge, the user's packages, and the code that joins them.
 
     They are copies because Blood refuses packages outside the workspace, and links to them.
     """
@@ -145,19 +193,17 @@ def write_workspace(folder: Path, ext: BloodExtension) -> None:
         ]
     )
     hints = f"\n{' ' * 16}".join(unit.hints for unit in units)
-    shutil.copytree(_BRIDGE, folder / "py")
-    shutil.copytree(ext.package, folder / package)
+    shutil.copytree(_BRIDGE, folder / _PROJECT_BRIDGE)
+    for place, source in ext.blood_workspace.packages.items():
+        shutil.copytree(source, folder / place)
+    if _LOCK.exists():
+        shutil.copy(_LOCK, folder)
     shutil.copy(_SHIM, folder)
     (folder / "glue").mkdir()
     files = {
         # As numbers, since C limits the length of a string.
         "async.h": f"static const char async_source[] = {{{', '.join(map(str, _ASYNC.read_bytes()))}, 0}};\n",
-        "workspace.blood": f"""\
-            Workspace {{
-                members: ["py", "{package}", "glue"]
-                toolchain: "{BLOOD_VERSION}"
-            }}
-            """,
+        _SETTINGS.name: _with_glue(ext.blood_workspace.settings),
         "glue/package.blood": f"""\
             Package {{
                 name: "glue"

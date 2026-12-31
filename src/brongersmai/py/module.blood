@@ -30,6 +30,7 @@ pub struct Module.Attrs {
     uses: [
         Python,
         py.internal.arg,
+        py.internal.unfit,
         py.internal.ret,
         py.internal.raise,
         Raised,
@@ -81,6 +82,7 @@ pub trait Module {}
         py.internal.iterable_hint,
         Place,
         py.internal.arg,
+        py.internal.unfit,
         py.internal.ret,
         py.internal.raise,
         py.internal.this,
@@ -364,7 +366,6 @@ priv fn operation(
     kind: str,
     mut errors: Vec<std.meta.Def>,
 ) -> std.meta.Expr fails { std.meta.Refused } {
-    let arg = std.meta.declared_use(s, "py.internal.arg")?
     let raised = std.meta.declared_use(s, "py.Raised")?
     let target = s.target
     let first = std.meta.param(mut b, 1)
@@ -394,7 +395,7 @@ priv fn operation(
         // The class that a constructor gets comes after the new instance.
         let place = if count == op.sig.params.len() { i - hidden } else if i == 0 { count + 1 } else { i - 1 }
         let index = std.meta.u64_lit(mut b, place)
-        let value: std.meta.Expr = quote { $arg::<$(p.ty)>($first + $index)? }
+        let value = argument(mut b, s, p.ty, quote { $first + $index })?
         steps.push(.Let { name, ty: p.ty, value })
     }
     let op_name = op.sig.name.clone()
@@ -543,8 +544,7 @@ priv fn result_of(
     if kind == "operator" && is_arithmetic(name, "i") && node is .Unit {
         return std.meta.block_tail(mut b, [called], first)
     }
-    let ret = std.meta.declared_use(s, "py.internal.ret")?
-    quote { $ret::<$ty>($called) }
+    returned(mut b, s, ty, called)?
 }
 
 priv fn service_plan(s: std.meta.Schema, methods: bool) -> std.meta.DerivePlan fails { std.meta.Refused } {
@@ -667,7 +667,70 @@ priv fn hint_of_type(mut b: std.meta.Builder, s: std.meta.Schema, use: str, ty: 
     fails { std.meta.Refused } {
     let hint = std.meta.declared_use(s, "py.internal.${use}_hint")?
     let known = std.meta.param(mut b, 0)
-    quote { $hint::<$ty>(mut $known) }
+    quote { $hint::<$(base_of(s, ty))>(mut $known) }
+}
+
+/// Convert the argument `object` to a value of this type, or fail with `py.Raised`.
+priv fn argument(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    ty: std.meta.Ty,
+    object: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let arg = std.meta.declared_use(s, "py.internal.arg")?
+    let value: std.meta.Expr = quote { $arg::<$(base_of(s, ty))>($object)? }
+    narrowed(mut b, s, ty, value, std.meta.declared_use(s, "py.internal.unfit")?, object)
+}
+
+/// Convert a value of this type to what the dispatch function returns.
+priv fn returned(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    ty: std.meta.Ty,
+    value: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let ret = std.meta.declared_use(s, "py.internal.ret")?
+    let wide = widened(mut b, s, ty, value)
+    quote { $ret::<$(base_of(s, ty))>($wide) }
+}
+
+/// A refinement type, such as `type Month = u8 where self <= 12`, and its rule.
+priv fn refinement(s: std.meta.Schema, ty: std.meta.Ty) -> Option<(std.meta.Def, std.meta.Refined)> {
+    let std.meta.TyNode.Named { def, .. } = std.meta.ty_node(s, ty) else { return .None }
+    match std.meta.def_info(s, def).shape {
+        .Refined { refined } => .Some((def, refined))
+        _ => .None
+    }
+}
+
+/// The type that is converted. For a refinement type it is the one that it refines, which alone has the conversions.
+priv fn base_of(s: std.meta.Schema, ty: std.meta.Ty) -> std.meta.Ty {
+    let (_, refined) = refinement(s, ty) ?? return ty
+    base_of(s, refined.base)
+}
+
+/// A value of this type, as one of its base.
+priv fn widened(mut b: std.meta.Builder, s: std.meta.Schema, ty: std.meta.Ty, value: std.meta.Expr) -> std.meta.Expr {
+    let base = base_of(s, ty)
+    if base.id == ty.id { return value }
+    let raw = std.meta.local(mut b, "py_raw")
+    std.meta.let_expr(mut b, "py_raw", base, value, raw)
+}
+
+/// Make a value of this type from one of its base. If that breaks a rule, `unfit` fails with `place` and the rule.
+priv fn narrowed(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    ty: std.meta.Ty,
+    value: std.meta.Expr,
+    unfit: std.meta.Def,
+    place: std.meta.Expr,
+) -> std.meta.Expr {
+    let (def, refined) = refinement(s, ty) ?? return value
+    let read = narrowed(mut b, s, refined.base, value, unfit, place)
+    let rule = std.meta.str_lit(mut b, std.meta.refined_what(refined))
+    let failed: std.meta.Expr = quote { $unfit::<$ty>($place, $rule)? }
+    std.meta.refine_guard(mut b, "py_raw", def, refined, read, failed)
 }
 
 /// `{T}.Py.hints`, the hints for all functions in the spec, in its order.

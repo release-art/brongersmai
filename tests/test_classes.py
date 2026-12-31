@@ -435,6 +435,18 @@ def test_a_class_can_derive_from_another(sink: ModuleType) -> None:
     assert sink.Animal(2).walk() == "on 2 legs"
 
 
+def test_an_attribute_keeps_the_rule_of_its_type(sink: ModuleType) -> None:
+    animal = sink.Animal(2)
+    animal.legs = 3
+    with pytest.raises(ValueError, match=r"argument 'legs': expected Legs \(self <= 100\)"):
+        animal.legs = 101
+    assert animal.legs == 3
+    with pytest.raises(ValueError, match="argument 'legs': expected Legs"):
+        sink.Animal(101)
+    with pytest.raises(ValueError, match=r"argument 'side_count': expected Sides \(self >= 3\)"):
+        sink.Shaped.RegularPolygon(2)
+
+
 def test_a_class_can_derive_from_a_built_in_one(sink: ModuleType) -> None:
     registry = sink.Registry()
     registry.put("a", 1)

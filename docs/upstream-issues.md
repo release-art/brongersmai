@@ -49,3 +49,24 @@ processor for ever. Ubuntu 24.04, clang 18.1.3, in Docker on Apple silicon.
 On a larger package one job (`BLOOD_JOBS=1`) failed as well. We have never seen it on macOS arm64.
 
 *For us:* only an extension built with `--debug` on Linux arm64 is affected. Run the build again.
+
+## Let `@derive` work on a refined type
+
+```blood
+namespace app
+
+@derive(std.Json)
+pub type Month = u8 where self >= 1 && self <= 12
+
+@derive(std.Json)
+pub struct Year { months: Vec<Month> }
+```
+
+`blood check` answers `` `@derive` is not supported on a refined `type`: write `impl Trait for Month { ... }` by hand ``. A field
+`m: Month` works, as a derive finds the rule in `Field.refined`. In a container the type needs its own impl, and each is the same few
+lines: read the base, check the rule, or fail with its name.
+
+Derives already know all they need: `std.meta.DefShape.Refined` has the base, the name, the rule and `holds`. Could `@derive` accept
+such a type, and leave it to each deriver to refuse?
+
+*For us:* `Vec<Month>` as a parameter needs `py.FromPy` for `Month` by hand.

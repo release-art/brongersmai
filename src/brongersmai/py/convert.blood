@@ -107,6 +107,7 @@ pub struct Convert.Attrs {
         py.internal.parts,
         py.internal.inner,
         py.internal.take,
+        py.internal.misfit,
         py.internal.is,
         py.internal.refuse,
         py.internal.pass_over,
@@ -616,6 +617,11 @@ priv fn refuse<T>(object: u64, why: u32, text: str) -> T needs { Python } fails 
 
 /// Convert an argument.
 pub fn py.internal.arg<T: FromPy>(object: u64) -> T needs { Python } fails { Raised } { convert(object)? }
+
+/// Fail because an argument breaks the rule of a refinement type.
+pub fn py.internal.unfit<T>(object: u64, rule: str) -> T needs { Python } fails { Raised } {
+    refuse(object, 2, "expected $rule")?
+}
 
 /// Convert a result. Returns 0 on failure.
 pub fn py.internal.ret<T: IntoPy>(move v: T) -> u64 needs { Python } {

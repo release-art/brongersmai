@@ -128,18 +128,23 @@ pub layer FigureMethods.Live: FigureMethods {
     fn opposite(color: Color) -> Color { match color { .Red => .Green, .Green => .Red } }
 }
 
+pub type Legs = u64 where self <= 100
+
 @derive(Copy, py.Class)
-pub struct Animal { @py.Class(get: true) pub legs: i64 }
+pub struct Animal { @py.Class(get: true, set: true) pub legs: Legs }
 
 @derive(py.Methods)
 pub service AnimalMethods {
-    fn __new__(legs: i64) -> Animal
+    fn __new__(legs: Legs) -> Animal
     fn walk(this: Animal) -> str
 }
 
 pub layer AnimalMethods.Live: AnimalMethods {
-    fn __new__(legs: i64) -> Animal { Animal { legs } }
-    fn walk(this: Animal) -> str { "on ${this.legs} legs" }
+    fn __new__(legs: Legs) -> Animal { Animal { legs } }
+    fn walk(this: Animal) -> str {
+        let legs: u64 = this.legs
+        "on $legs legs"
+    }
 }
 
 /// An animal too.
@@ -160,7 +165,8 @@ pub layer DogMethods.Live: DogMethods needs { py.Python } {
     fn walk(this: py.Of<Dog>) -> str fails { py.Raised } {
         let animal: py.Of<Animal> = this.object().to()?
         let name = this.value()?.name
-        "$name walks on ${animal.value()?.legs} legs"
+        let legs: u64 = animal.value()?.legs
+        "$name walks on $legs legs"
     }
     fn broken() -> Dog { Dog { name: "ghost" } }
 }

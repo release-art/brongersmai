@@ -2,7 +2,8 @@
 
 A Python extension module written in Blood, and a template for your own.
 
-- `word_count/`: the Blood code, a package with one service.
+- `word_count/`: the Blood code, a package with one service and its tests.
+- `workspace.blood`: the packages, so that `blood check` and `blood test` work here once it is built.
 - `setup.py`: which service and types become Python's.
 - `pyproject.toml`: the project, and how [cibuildwheel](https://cibuildwheel.pypa.io) builds its wheels.
 - `install-blood.sh`: downloads the pinned Blood compiler.
@@ -23,5 +24,5 @@ python -c "import word_count; print(word_count.count('the quick brown fox'))"
 ## Start your own
 
 1. Copy this folder.
-2. Rename `word_count/` and the `name` in its `package.blood`, and change the names in `setup.py` and `pyproject.toml`.
+2. Rename `word_count/` and the `name` in its `package.blood`, and change the names in `workspace.blood`, `setup.py` and `pyproject.toml`.
 3. Write your service, and replace the tests.

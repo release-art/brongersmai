@@ -14,6 +14,9 @@ pub fn py.internal.part<T: FromPy>(mut parts: Vec<Val>, index: u64, place: str) 
     }
 }
 
+/// Fail because the value in this place breaks the rule of a refinement type.
+pub fn py.internal.misfit<T>(place: str, rule: str) -> T fails { Mismatch } { inside(place, .Value("expected $rule"))? }
+
 priv fn inside<T>(place: str, move why: Mismatch) -> T fails { Mismatch } {
     if place.is_empty() { fail why }
     fail Mismatch.Inside(place.clone(), Box.new(move why))

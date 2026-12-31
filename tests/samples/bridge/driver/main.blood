@@ -18,6 +18,7 @@ priv const HOLDER: std.meta.Ty = std.meta.Ty { id: 12 }
 priv const CHOICE: std.meta.Ty = std.meta.Ty { id: 13 }
 priv const OUT: std.meta.Ty = std.meta.Ty { id: 14 }
 priv const IN: std.meta.Ty = std.meta.Ty { id: 15 }
+priv const MONTH: std.meta.Ty = std.meta.Ty { id: 16 }
 
 priv fn named(path: str, shape: std.meta.DefShape) -> std.meta.DefInfo {
     let name = path[(path.find(".") ?? 0) + 1..].clone()
@@ -54,6 +55,7 @@ priv fn names() -> Vec<str> {
         "driver.Color",
         "driver.Fault",
         "driver.Holder",
+        "driver.Month",
         "driver.NotAnError",
         "driver.Odd",
         "driver.Point",
@@ -98,6 +100,7 @@ priv fn names() -> Vec<str> {
         "py.internal.iterable_hint",
         "py.internal.join",
         "py.internal.lazily",
+        "py.internal.misfit",
         "py.internal.next",
         "py.internal.parts",
         "py.internal.pass_over",
@@ -115,6 +118,7 @@ priv fn names() -> Vec<str> {
         "py.internal.table",
         "py.internal.take",
         "py.internal.this",
+        "py.internal.unfit",
         "py.internal.val",
         "py.internal.want",
         "std.Map",
@@ -137,6 +141,7 @@ priv fn id_of(name: str) -> std.meta.Def {
 
 priv fn schema(shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>) -> std.meta.Schema {
     let one = std.meta.Variant { name: "One", fields: [typed("a", CHOICE, []), typed("b", KEPT, [])], attrs: [] }
+    let month = std.meta.Refined { base: TEXT, name: "Month", rule: "", holds: id_of("driver.Month") }
     let shapes: Vec<(str, std.meta.DefShape)> = [
         ("driver.Target", shape.clone()),
         ("py.Raised", .Struct { linear: false, fields: [] }),
@@ -147,6 +152,7 @@ priv fn schema(shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>) -> std.me
         ("driver.Color", .Enum { linear: false, variants: [] }),
         ("driver.Holder", .Struct { linear: false, fields: [typed("a", KEPT, [])] }),
         ("driver.Choice", .Enum { linear: false, variants: [one] }),
+        ("driver.Month", .Refined { refined: month }),
     ]
     let defs = [named(name, .Other) for name in names()]
     for (name, known) in shapes { defs[id_of(name).id] = named(name, known) }
@@ -171,6 +177,7 @@ priv fn schema(shape: std.meta.DefShape, attrs: Vec<std.meta.AttrArg>) -> std.me
             .Named { def: id_of("driver.Choice"), args: [] },
             .Named { def: id_of("std.sync.Sink"), args: [TEXT] },
             .Named { def: id_of("std.sync.Receiver"), args: [TEXT] },
+            .Named { def: id_of("driver.Month"), args: [] },
         ],
         implemented: [POINT],
         uses: [std.meta.Def { id } for id in 1..defs.len()],
@@ -275,6 +282,12 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let others = parameter("r", [set("kwargs")])
     derive("all others", [operation("a", [rest.clone(), parameter("q", []), others.clone()], [], [])])?
 
+    let month = parameter("p", [])
+    month.ty = MONTH
+    let next = operation("a", [month], [], [])
+    next.sig.return_type = MONTH
+    derive("refinement type", [next])?
+
     derive("asynchronous", [awaited([TEXT], TEXT), awaited([], NOTHING)])?
     derive("streams", [awaited([TEXT, IN, OUT, TEXT], NOTHING), awaited([IN], TEXT), awaited([OUT], NOTHING)])?
     derive("generator with a result", [awaited([OUT], TEXT)])?
@@ -305,6 +318,10 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     convert("struct", .Struct { linear: false, fields: fields.clone() }, [])?
     convert("struct of keys", .Struct { linear: false, fields: fields.clone() }, [set("keys")])?
     convert("enum", .Enum { linear: false, variants: odd() }, [])?
+    let months: Vec<std.meta.Field> = [typed("a", MONTH, []), typed("b", MONTH, [])]
+    convert("struct of refinement types", .Struct { linear: false, fields: months.clone() }, [])?
+    let pair = std.meta.Variant { name: "Pair", fields: months, attrs: [], positional: true }
+    convert("enum of refinement types", .Enum { linear: false, variants: [pair] }, [])?
     convert("neither", .Other, [])?
     classes()?
 }

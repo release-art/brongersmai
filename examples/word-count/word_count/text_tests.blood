@@ -1,0 +1,6 @@
+/// Run them with `blood test`.
+namespace word_count
+
+test "the first of the longest words wins" {
+    provide { Text.Live } { assert Text.longest("a quick brown fox") == .Some("quick") }
+}

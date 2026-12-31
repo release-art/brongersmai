@@ -4,6 +4,7 @@ arguments: 4 items
 errors: 4 items
 detached: 4 items
 all others: 4 items
+refinement type: 4 items
 asynchronous: 4 items
 streams: 4 items
 generator with a result: refused: a: its values go to its `Sink`, so it can't return one
@@ -26,6 +27,10 @@ struct of keys from Python: 3 functions
 struct of keys into Python: 2 functions
 enum from Python: 3 functions
 enum into Python: 2 functions
+struct of refinement types from Python: 3 functions
+struct of refinement types into Python: 2 functions
+enum of refinement types from Python: 3 functions
+enum of refinement types into Python: 2 functions
 neither from Python: refused: : `@derive(py.FromPy)` needs a `struct` or an `enum`
 neither into Python: refused: : `@derive(py.IntoPy)` needs a `struct` or an `enum`
 methods: static: 4 items

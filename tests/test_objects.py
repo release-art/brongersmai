@@ -115,6 +115,52 @@ def test_a_wrong_part_of_a_container_is_named(
     assert str(caught.value) == f"argument 'v': {message}"
 
 
+def test_a_refinement_type_is_converted_as_the_type_it_refines(objects: ModuleType) -> None:
+    assert [objects.echo_month(), objects.echo_month(12), objects.echo_summer(7), objects.echo_tag("a")] == [
+        1,
+        12,
+        7,
+        "a",
+    ]
+    assert objects.echo_months([1, 12]) == [1, 12]
+    assert objects.echo_holiday({"name": "swim", "month": 7}) == {"name": "swim", "month": 7}
+    assert [objects.echo_date(value) for value in (2, (2, 31), "x")] == [2, (2, 31), "x"]
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "error", "message"),
+    [
+        ("echo_month", 13, ValueError, "expected Month (self >= 1 && self <= 12)"),
+        ("echo_month", 256, OverflowError, "out of range for u8"),
+        ("echo_month", "x", TypeError, "expected int, got str"),
+        ("echo_summer", 13, ValueError, "expected Month (self >= 1 && self <= 12)"),
+        ("echo_summer", 5, ValueError, "expected Summer (self >= 6 && self <= 8)"),
+        ("echo_months", [1, 13], ValueError, "item 1: not a month"),
+        ("echo_tag", "", ValueError, 'expected Tag (self != "")'),
+        ("echo_holiday", {"name": "", "month": 7}, ValueError, "key 'name': expected Tag (self != \"\")"),
+        (
+            "echo_holiday",
+            {"name": "x", "month": 9},
+            ValueError,
+            "key 'month': expected Summer (self >= 6 && self <= 8)",
+        ),
+    ],
+)
+def test_a_value_that_breaks_the_rule_of_its_type_is_refused(
+    objects: ModuleType, name: str, value: object, error: type[Exception], message: str
+) -> None:
+    with pytest.raises(error) as caught:
+        getattr(objects, name)(value)
+    assert str(caught.value) == f"argument 'v': {message}"
+
+
+def test_a_variant_whose_rule_a_value_breaks_does_not_fit(objects: ModuleType) -> None:
+    for value in (13, (13, 1), ""):
+        with pytest.raises((TypeError, ValueError)) as caught:
+            objects.echo_date(value)
+        assert "Date" in str(caught.value)
+
+
 def test_an_exception_while_reading_a_container_passes_through(objects: ModuleType) -> None:
     error = KeyError("mine")
     for function in (objects.echo_list, objects.echo_point):

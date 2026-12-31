@@ -1,0 +1,2 @@
+/// `build/py` is the `py` package, which every build puts there.
+Workspace { members: ["word_count", "build/py"] }

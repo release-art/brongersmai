@@ -115,9 +115,9 @@ def test_every_line_of_the_bridge_in_blood_runs(
     assert printed.status == 0, printed.output + printed.errors
 
     missed: dict[str, frozenset[int]] = {}
-    for run, folder in ((called, workspace), (derived, tmp_path), (printed, workspace)):
+    for run in (called, derived, printed):
         for path, file in run.files.items():
-            if path.parent == (folder / "py").resolve():
+            if path.parent.name == "py":
                 missed[path.name] = missed.get(path.name, file.missed) & file.missed
     without_code = {"package.blood", "python.blood"}
     assert set(missed) == {path.name for path in (tmp_path / "py").iterdir()} - without_code

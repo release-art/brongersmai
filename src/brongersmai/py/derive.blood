@@ -84,7 +84,7 @@ priv fn fields_want(
     let wants: Vec<std.meta.Expr> = []
     for f in fields {
         names.push(std.meta.str_lit(mut b, python_name(f)?))
-        wants.push(quote { $lazily::<$(f.ty)>() })
+        wants.push(quote { $lazily::<$(base_of(s, f.ty))>() })
     }
     let first: std.meta.Expr = quote { [..$names] }
     let second: std.meta.Expr = quote { [..$wants] }
@@ -116,11 +116,14 @@ priv fn taken(
     what: str,
 ) -> Vec<std.meta.FieldInit> fails { std.meta.Refused } {
     let take = std.meta.declared_use(s, "py.internal.take")?
+    let misfit = std.meta.declared_use(s, "py.internal.misfit")?
     let out: Vec<std.meta.FieldInit> = []
     for i in 0..fields.len() {
         let index = std.meta.u64_lit(mut b, i)
         let place = std.meta.str_lit(mut b, "$what '${python_name(fields[i])?}'")
-        let value: std.meta.Expr = quote { $take::<$(fields[i].ty)>(mut $parts, $index, $place)? }
+        let ty = fields[i].ty
+        let base: std.meta.Expr = quote { $take::<$(base_of(s, ty))>(mut $parts, $index, $place)? }
+        let value = narrowed(mut b, s, ty, base, misfit, place)
         out.push(std.meta.FieldInit { name: fields[i].name.clone(), value })
     }
     out
@@ -180,17 +183,18 @@ priv fn from_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
     )
 }
 
-/// The type of a variant's unnamed fields: that of a single one, or a tuple.
-priv fn unnamed(mut b: std.meta.Builder, fields: Vec<std.meta.Field>) -> std.meta.Ty {
-    if fields.len() == 1 { return fields[0].ty }
-    std.meta.push_ty(mut b, .Tuple { items: [f.ty for f in fields] })
+/// The type that a variant's unnamed fields are converted as: that of a single one, or a tuple.
+priv fn unnamed(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Field>) -> std.meta.Ty {
+    let items = [base_of(s, f.ty) for f in fields]
+    if items.len() == 1 { return items[0] }
+    std.meta.push_ty(mut b, .Tuple { items })
 }
 
 priv fn variant_want(mut b: std.meta.Builder, s: std.meta.Schema, v: std.meta.Variant) -> std.meta.Expr
     fails { std.meta.Refused } {
     if std.meta.is_positional(v.fields) {
         let want = std.meta.declared_use(s, "py.internal.want")?
-        let ty = unnamed(mut b, v.fields)
+        let ty = unnamed(mut b, s, v.fields)
         return quote { $want::<$ty>() }
     }
     if v.fields.is_empty() {
@@ -216,13 +220,18 @@ priv fn variant_attempt(
     }
     let body = if std.meta.is_positional(v.fields) {
         let take = std.meta.declared_use(s, "py.internal.take")?
-        let ty = unnamed(mut b, v.fields)
+        let ty = unnamed(mut b, s, v.fields)
         let place = std.meta.str_lit(mut b, "")
         let taken: std.meta.Expr = quote { $take::<$ty>(mut $parts, $index, $place)? }
         let names = [std.meta.numbered("py_f_", k) for k in 0..v.fields.len()]
-        let inits = [
-            std.meta.FieldInit { name: "$k", value: std.meta.local(mut b, names[k]) } for k in 0..v.fields.len()
-        ]
+        let misfit = std.meta.declared_use(s, "py.internal.misfit")?
+        let inits: Vec<std.meta.FieldInit> = []
+        for k in 0..names.len() {
+            let item = if names.len() == 1 { place } else { std.meta.str_lit(mut b, "item $k") }
+            let base = std.meta.local(mut b, names[k])
+            let value = narrowed(mut b, s, v.fields[k].ty, base, misfit, item)
+            inits.push(std.meta.FieldInit { name: "$k", value })
+        }
         let made = std.meta.positional_variant(mut b, s.target, v.name, inits)
         let give = std.meta.push_expr(mut b, .Return { value: made })
         if names.len() == 1 {
@@ -277,13 +286,10 @@ priv fn into_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
                     val_of(mut b, s, "Str", quote { $name.clone() })?
                 } else if std.meta.is_positional(w.fields) {
                     let val = std.meta.declared_use(s, "py.internal.val")?
-                    let locals = [f.value for f in values(mut b, w.fields)]
-                    let whole = if locals.len() == 1 {
-                        locals[0]
-                    } else {
-                        std.meta.push_expr(mut b, .Tuple { items: locals })
-                    }
-                    let ty = unnamed(mut b, w.fields)
+                    let locals = values(mut b, w.fields)
+                    let items = [widened(mut b, s, w.fields[i].ty, locals[i].value) for i in 0..locals.len()]
+                    let whole = if items.len() == 1 { items[0] } else { std.meta.push_expr(mut b, .Tuple { items }) }
+                    let ty = unnamed(mut b, s, w.fields)
                     quote { $val::<$ty>(move $whole) }
                 } else {
                     dict(mut b, s, w.fields)?
@@ -319,7 +325,10 @@ priv fn dict(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.F
     let entries: Vec<std.meta.Expr> = []
     for i in 0..fields.len() {
         let name = std.meta.str_lit(mut b, python_name(fields[i])?)
-        entries.push(quote { $entry::<$(fields[i].ty)>($name, move $(locals[i].value)) })
+        let ty = fields[i].ty
+        let moved = std.meta.push_expr(mut b, .Move { value: locals[i].value })
+        let value = widened(mut b, s, ty, moved)
+        entries.push(quote { $entry::<$(base_of(s, ty))>($name, $value) })
     }
     val_of(mut b, s, "Dict", quote { [..$entries] })?
 }
@@ -357,7 +366,7 @@ priv fn enum_shape(
                 let text = std.meta.str_lit(mut b, w.name)
                 positional_of(mut b, s, "py.Shape", "Literal", [text])?
             } else if std.meta.is_positional(w.fields) {
-                let ty = unnamed(mut b, w.fields)
+                let ty = unnamed(mut b, s, w.fields)
                 positional_of(mut b, s, "py.Shape", "Type", [quote { $part::<$ty>() }])?
             } else {
                 // Only a struct is read by its keys.
@@ -383,7 +392,7 @@ priv fn named_shape(
     let hints: Vec<std.meta.Expr> = []
     for f in fields {
         names.push(std.meta.str_lit(mut b, python_name(f)?))
-        hints.push(quote { $part::<$(f.ty)>() })
+        hints.push(quote { $part::<$(base_of(s, f.ty))>() })
     }
     let name_e = std.meta.str_lit(mut b, name)
     let names_e: std.meta.Expr = quote { [..$names] }

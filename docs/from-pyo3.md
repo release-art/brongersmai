@@ -23,6 +23,7 @@ What each PyO3 feature is called here, and what is missing. The [user guide](gui
 | `&self`, `&mut self`, `Bound<'_, Self>` | `this: T`, `mut this: T`, `this: py.Of<T>` |
 | `#[pyclass(extends=Base)]` | `@py.Class(base: "Base")`; `__new__` returns a value for each |
 | `__traverse__`, `__clear__` | Not needed: Python's garbage collector sees every `py.Kept` |
+| Crates, `Cargo.toml` | Blood's packages, with a [`workspace.blood`](guide.md#other-packages) |
 | `maturin develop`, `maturin build` | `pip install -e .`, `pip wheel .` |
 | `pyo3-stub-gen`, `experimental-inspect` | Not needed: every build writes type stubs |
 

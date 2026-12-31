@@ -28,6 +28,8 @@ def test_the_word_count_example_installs_with_pip_and_passes_its_tests(blood: Pa
     python(*install, ROOT)
     python(*install, ".")
     python("-m", "pytest", "--import-mode=importlib", "-p", "no:cacheprovider", "-c", os.devnull, "tests")
+    for command in ("check", "test"):  # Blood's own tools
+        subprocess.run([blood, command], cwd=example, env={**os.environ, "BLOOD_TOOLCHAIN": "local"}, check=True)
     for name in ("word_count.abi3.so", "word_count/__init__.pyi", "word_count/py.typed"):
         assert (installed / name).is_file()
     licences = (installed / "word_count/THIRD-PARTY-LICENSES.txt").read_text()

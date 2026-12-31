@@ -279,12 +279,14 @@ pub layer AnswerMethods.Live: AnswerMethods {
     fn __str__(this: Answer) -> str { "${number_of(this)}" }
 }
 
+pub type Sides = u32 where self >= 3
+
 /// An enum whose constructors have defaults.
 @derive(Copy, py.Class)
 pub enum Shaped {
     Circle { @py.Class(default: "1.0") radius: f64 },
     Rectangle { @py.Class(keyword_only: true) width: f64, height: f64 },
-    RegularPolygon { @py.Class(positional_only: true) side_count: u32, @py.Class(default: "1.0") radius: f64 },
+    RegularPolygon { @py.Class(positional_only: true) side_count: Sides, @py.Class(default: "1.0") radius: f64 },
 }
 
 /// Counts down, and then returns a value as a generator can.
